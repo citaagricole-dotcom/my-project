@@ -1,0 +1,1348 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { AppShell } from "@/components/AppShell";
+import { useEffect, useMemo, useState } from "react";
+import {
+  formatFCFA,
+  getFermes,
+  saveFerme,
+  deleteFerme,
+  nextFermeNum,
+  type Ferme,
+  type Parcelle,
+  type Animal,
+  type TacheFerme,
+  type Recolte,
+  type DepenseFerme,
+  type OuvrierFerme,
+  type PaiementOuvrierFerme,
+  type DocFerme,
+  type LigneDoc,
+  type MaterielFerme,
+  type AchatFerme,
+  type VenteFerme,
+  type RapportGerance,
+  useStoreSync,
+} from "@/lib/store";
+import {
+  printDoc,
+  printVente,
+  printAchat,
+  printPaiement,
+  printMateriel,
+  printRapport,
+  printFermeComplete,
+} from "@/lib/printFerme";
+import {
+  Plus,
+  Trash2,
+  Sprout,
+  Beef,
+  ListChecks,
+  Wheat,
+  Wallet,
+  ArrowLeft,
+  MapPin,
+  Ruler,
+  CheckCircle2,
+  Circle,
+  Edit3,
+  Save,
+  Users,
+  FileText,
+  Wrench,
+  ShoppingCart,
+  Receipt,
+  ClipboardList,
+  Printer,
+  Banknote,
+} from "lucide-react";
+
+export const Route = createFileRoute("/fermes")({
+  head: () => ({ meta: [{ title: "Fermes - CITA" }] }),
+  component: FermesPage,
+});
+
+const uid = () => crypto.randomUUID();
+const today = () => new Date().toISOString().slice(0, 10);
+
+function emptyFerme(): Ferme {
+  return {
+    id: uid(),
+    numero: nextFermeNum(),
+    nom: "",
+    proprietaire: "",
+    localisation: "",
+    superficie: 0,
+    type: "MIXTE",
+    dateCreation: today(),
+    notes: "",
+    parcelles: [],
+    animaux: [],
+    taches: [],
+    recoltes: [],
+    depenses: [],
+  };
+}
+
+function FermesPage() {
+  const [fermes, setFermes] = useState<Ferme[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Ferme>(emptyFerme);
+
+  const refresh = () => setFermes(getFermes());
+  useStoreSync(refresh);
+  const selected = fermes.find((f) => f.id === selectedId) || null;
+
+  function createFerme() {
+    if (!draft.nom.trim()) return alert("Nom de la ferme requis");
+    saveFerme(draft);
+    refresh();
+    setCreating(false);
+    if (!editingId) setSelectedId(draft.id);
+    setEditingId(null);
+    setDraft(emptyFerme());
+  }
+
+  function startEdit(f: Ferme) {
+    setDraft({ ...f });
+    setEditingId(f.id);
+    setCreating(true);
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function removeFerme(id: string) {
+    if (!confirm("Supprimer cette ferme ?")) return;
+    deleteFerme(id);
+    if (selectedId === id) setSelectedId(null);
+    refresh();
+  }
+
+  if (selected) {
+    return (
+      <AppShell>
+        <FermeDetail
+          ferme={selected}
+          onBack={() => {
+            setSelectedId(null);
+            refresh();
+          }}
+          onChange={() => refresh()}
+        />
+      </AppShell>
+    );
+  }
+
+  return (
+    <AppShell>
+      <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 flex-wrap">
+          <div>
+            <h1 className="text-2xl font-bold flex items-center gap-2">
+              <Sprout className="text-emerald-600" /> Mes Fermes
+            </h1>
+            <p className="text-sm text-muted-foreground">
+              Gérez vos fermes : parcelles, cultures, animaux, tâches, récoltes et dépenses.
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              setDraft(emptyFerme());
+              setCreating(true);
+            }}
+            className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold hover:bg-emerald-700"
+          >
+            <Plus size={18} /> Nouvelle ferme
+          </button>
+        </div>
+
+        {creating && (
+          <div className="bg-card border rounded-lg p-4 shadow-sm space-y-3">
+            <h2 className="font-semibold">{editingId ? "Modifier la ferme" : "Créer une nouvelle ferme"}</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Field label="Nom de la ferme *" value={draft.nom} onChange={(v) => setDraft({ ...draft, nom: v })} />
+              <Field label="Propriétaire" value={draft.proprietaire} onChange={(v) => setDraft({ ...draft, proprietaire: v })} />
+              <Field label="Localisation" value={draft.localisation} onChange={(v) => setDraft({ ...draft, localisation: v })} />
+              <Field
+                label="Superficie (ha)"
+                type="number"
+                value={String(draft.superficie)}
+                onChange={(v) => setDraft({ ...draft, superficie: Number(v) || 0 })}
+              />
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">Type d'exploitation</label>
+                <select
+                  value={draft.type}
+                  onChange={(e) => setDraft({ ...draft, type: e.target.value as Ferme["type"] })}
+                  className="w-full mt-1 border rounded-md px-3 py-2 bg-background"
+                >
+                  <option value="MIXTE">Mixte (cultures + élevage)</option>
+                  <option value="VEGETALE">Végétale (cultures)</option>
+                  <option value="ANIMALE">Animale (élevage)</option>
+                </select>
+              </div>
+              <Field label="Date de création" type="date" value={draft.dateCreation} onChange={(v) => setDraft({ ...draft, dateCreation: v })} />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-muted-foreground">Notes</label>
+              <textarea
+                value={draft.notes}
+                onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+                className="w-full mt-1 border rounded-md px-3 py-2 bg-background min-h-[60px]"
+              />
+            </div>
+            <div className="flex gap-2 justify-end">
+              <button onClick={() => { setCreating(false); setEditingId(null); setDraft(emptyFerme()); }} className="px-4 py-2 rounded-md border">Annuler</button>
+              <button onClick={createFerme} className="px-4 py-2 rounded-md bg-emerald-600 text-white font-semibold inline-flex items-center gap-2">
+                <Save size={16} /> {editingId ? "Mettre à jour" : "Enregistrer"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {fermes.length === 0 && !creating && (
+          <div className="bg-card border rounded-lg p-10 text-center">
+            <Sprout className="mx-auto text-emerald-600 mb-2" size={40} />
+            <p className="text-muted-foreground">Aucune ferme enregistrée. Cliquez sur "Nouvelle ferme" pour commencer.</p>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {fermes.map((f) => {
+            const surfaceCultivee = f.parcelles.reduce((s, p) => s + p.superficie, 0);
+            const totalAnimaux = f.animaux.reduce((s, a) => s + a.nombre, 0);
+            const tachesEnAttente = f.taches.filter((t) => !t.fait).length;
+            const totalDep = f.depenses.reduce((s, d) => s + d.montant, 0);
+            const totalRev = f.recoltes.reduce((s, r) => s + r.quantite * r.prixUnit, 0);
+            return (
+              <div key={f.id} className="bg-card border rounded-lg p-4 shadow-sm hover:shadow-md transition">
+                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 gap-2">
+                  <div className="min-w-0">
+                    <div className="font-bold text-lg truncate">{f.nom}</div>
+                    <div className="text-xs text-muted-foreground flex items-center gap-1">
+                      <MapPin size={12} /> {f.localisation || "—"}
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-bold px-2 py-1 rounded bg-emerald-50 text-emerald-700">
+                    {f.type}
+                  </span>
+                </div>
+                <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <Stat icon={Ruler} label="Superficie" value={`${f.superficie} ha`} />
+                  <Stat icon={Sprout} label="Cultivé" value={`${surfaceCultivee} ha`} />
+                  <Stat icon={Beef} label="Animaux" value={String(totalAnimaux)} />
+                  <Stat icon={ListChecks} label="Tâches" value={`${tachesEnAttente} à faire`} />
+                </div>
+                <div className="mt-3 pt-3 border-t flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs">
+                  <span className="text-muted-foreground">Bilan</span>
+                  <span className={`font-bold ${totalRev - totalDep >= 0 ? "text-emerald-600" : "text-red-600"}`}>
+                    {formatFCFA(totalRev - totalDep)}
+                  </span>
+                </div>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    onClick={() => setSelectedId(f.id)}
+                    className="flex-1 px-3 py-2 rounded-md bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700"
+                  >
+                    Ouvrir
+                  </button>
+                  <button
+                    onClick={() => startEdit(f)}
+                    className="px-3 py-2 rounded-md border border-emerald-600 text-emerald-700 hover:bg-emerald-50 inline-flex items-center gap-1"
+                    aria-label="Modifier"
+                    title="Modifier les informations de la ferme"
+                  >
+                    <Edit3 size={16} />
+                  </button>
+                  <button
+                    onClick={() => removeFerme(f.id)}
+                    className="px-3 py-2 rounded-md border text-red-600 hover:bg-red-50"
+                    aria-label="Supprimer"
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </AppShell>
+  );
+}
+
+function Stat({ icon: Icon, label, value }: { icon: any; label: string; value: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <Icon size={14} className="text-muted-foreground" />
+      <div>
+        <div className="text-[10px] text-muted-foreground">{label}</div>
+        <div className="font-semibold">{value}</div>
+      </div>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  value,
+  onChange,
+  type = "text",
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  type?: string;
+}) {
+  return (
+    <div>
+      <label className="text-xs font-medium text-muted-foreground">{label}</label>
+      <input
+        type={type}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full mt-1 border rounded-md px-3 py-2 bg-background"
+      />
+    </div>
+  );
+}
+
+// ============ DETAIL VIEW ============
+type Tab =
+  | "parcelles"
+  | "animaux"
+  | "ouvriers"
+  | "documents"
+  | "materiels"
+  | "achats"
+  | "ventes"
+  | "gerance"
+  | "taches"
+  | "recoltes"
+  | "depenses"
+  | "info";
+
+function FermeDetail({ ferme, onBack, onChange }: { ferme: Ferme; onBack: () => void; onChange: () => void }) {
+  const [tab, setTab] = useState<Tab>("parcelles");
+  const [f, setF] = useState<Ferme>(() => ({
+    ouvriers: [],
+    paiements: [],
+    documents: [],
+    materiels: [],
+    achats: [],
+    ventes: [],
+    rapports: [],
+    ...ferme,
+  }));
+
+  function persist(next: Ferme) {
+    setF(next);
+    saveFerme(next);
+    onChange();
+  }
+
+  const ventes = f.ventes ?? [];
+  const achats = f.achats ?? [];
+  const paiements = f.paiements ?? [];
+  const totalDep =
+    f.depenses.reduce((s, d) => s + d.montant, 0) +
+    achats.reduce((s, a) => s + a.qte * a.prixUnit, 0) +
+    paiements.reduce((s, p) => s + p.montant, 0);
+  const totalRev =
+    f.recoltes.reduce((s, r) => s + r.quantite * r.prixUnit, 0) +
+    ventes.reduce((s, v) => s + v.qte * v.prixUnit, 0);
+
+  const tabs: { id: Tab; label: string; icon: any; count?: number }[] = [
+    { id: "parcelles", label: "Parcelles", icon: Sprout, count: f.parcelles.length },
+    { id: "animaux", label: "Animaux", icon: Beef, count: f.animaux.length },
+    { id: "ouvriers", label: "Ouvriers", icon: Users, count: (f.ouvriers ?? []).length },
+    { id: "documents", label: "Devis/Factures", icon: FileText, count: (f.documents ?? []).length },
+    { id: "materiels", label: "Matériels", icon: Wrench, count: (f.materiels ?? []).length },
+    { id: "achats", label: "Achats", icon: ShoppingCart, count: achats.length },
+    { id: "ventes", label: "Ventes", icon: Receipt, count: ventes.length },
+    { id: "taches", label: "Tâches", icon: ListChecks, count: f.taches.filter((t) => !t.fait).length },
+    { id: "recoltes", label: "Récoltes", icon: Wheat, count: f.recoltes.length },
+    { id: "depenses", label: "Dépenses", icon: Wallet, count: f.depenses.length },
+    { id: "gerance", label: "Gérance", icon: ClipboardList, count: (f.rapports ?? []).length },
+    { id: "info", label: "Infos", icon: Edit3 },
+  ];
+
+  return (
+    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 flex-wrap">
+        <button onClick={onBack} className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
+          <ArrowLeft size={16} /> Retour aux fermes
+        </button>
+        <button
+          onClick={() => printFermeComplete(f)}
+          className="inline-flex items-center gap-2 bg-emerald-700 text-white px-4 py-2 rounded-md text-sm font-semibold hover:bg-emerald-800"
+        >
+          <Printer size={16} /> Imprimer dossier complet
+        </button>
+      </div>
+
+      {/* Header */}
+      <div className="rounded-xl bg-gradient-to-br from-emerald-600 to-green-700 text-white p-5 shadow-lg">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 gap-3 flex-wrap">
+          <div>
+            <h1 className="text-2xl font-bold flex items-center gap-2">
+              <Sprout /> {f.nom}
+            </h1>
+            <p className="text-sm opacity-90 flex items-center gap-2 mt-1">
+              <MapPin size={14} /> {f.localisation || "—"} · {f.superficie} ha · {f.type}
+            </p>
+          </div>
+          <div className="text-right">
+            <div className="text-xs opacity-90">Bilan</div>
+            <div className="text-xl font-bold">{formatFCFA(totalRev - totalDep)}</div>
+            <div className="text-[10px] opacity-90">
+              Revenus {formatFCFA(totalRev)} − Dépenses {formatFCFA(totalDep)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex gap-1 overflow-x-auto border-b">
+        {tabs.map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`px-3 py-2 text-sm font-medium whitespace-nowrap inline-flex items-center gap-2 border-b-2 transition ${
+                active ? "border-emerald-600 text-emerald-700" : "border-transparent text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Icon size={16} /> {t.label}
+              {t.count !== undefined && (
+                <span className="text-[10px] bg-muted px-1.5 py-0.5 rounded-full font-semibold">{t.count}</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === "parcelles" && <ParcellesTab f={f} persist={persist} />}
+      {tab === "animaux" && <AnimauxTab f={f} persist={persist} />}
+      {tab === "ouvriers" && <OuvriersTab f={f} persist={persist} />}
+      {tab === "documents" && <DocumentsTab f={f} persist={persist} />}
+      {tab === "materiels" && <MaterielsTab f={f} persist={persist} />}
+      {tab === "achats" && <AchatsTab f={f} persist={persist} />}
+      {tab === "ventes" && <VentesTab f={f} persist={persist} />}
+      {tab === "taches" && <TachesTab f={f} persist={persist} />}
+      {tab === "recoltes" && <RecoltesTab f={f} persist={persist} />}
+      {tab === "depenses" && <DepensesTab f={f} persist={persist} />}
+      {tab === "gerance" && <GeranceTab f={f} persist={persist} />}
+      {tab === "info" && <InfoTab f={f} persist={persist} />}
+    </div>
+  );
+}
+
+// ---- Parcelles ----
+function ParcellesTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const emptyDraft = (): Parcelle => ({
+    id: uid(), nom: "", superficie: 0, culture: "", variete: "",
+    dateSemis: today(), dateRecoltePrev: "", rendementPrev: 0, statut: "PREPARATION", notes: "",
+  });
+  const [draft, setDraft] = useState<Parcelle>(emptyDraft);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  function save() {
+    if (!draft.nom.trim()) return alert("Nom de la parcelle requis");
+    if (editingId) {
+      persist({ ...f, parcelles: f.parcelles.map((p) => p.id === editingId ? draft : p) });
+    } else {
+      persist({ ...f, parcelles: [...f.parcelles, draft] });
+    }
+    setDraft(emptyDraft());
+    setEditingId(null);
+  }
+  function startEdit(p: Parcelle) {
+    setDraft({ ...p });
+    setEditingId(p.id);
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  function cancel() { setDraft(emptyDraft()); setEditingId(null); }
+  function remove(id: string) {
+    if (!confirm("Supprimer cette parcelle ?")) return;
+    persist({ ...f, parcelles: f.parcelles.filter((p) => p.id !== id) });
+    if (editingId === id) cancel();
+  }
+  return (
+    <div className="space-y-4">
+      <div className={`bg-card border rounded-lg p-4 space-y-3 ${editingId ? "ring-2 ring-amber-400" : ""}`}>
+        <h3 className="font-semibold">{editingId ? "Modifier la parcelle" : "Ajouter une parcelle"}</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Nom *" value={draft.nom} onChange={(v) => setDraft({ ...draft, nom: v })} />
+          <Field label="Superficie (ha)" type="number" value={String(draft.superficie)} onChange={(v) => setDraft({ ...draft, superficie: Number(v) || 0 })} />
+          <Field label="Culture" value={draft.culture} onChange={(v) => setDraft({ ...draft, culture: v })} />
+          <Field label="Variété" value={draft.variete} onChange={(v) => setDraft({ ...draft, variete: v })} />
+          <Field label="Date semis" type="date" value={draft.dateSemis} onChange={(v) => setDraft({ ...draft, dateSemis: v })} />
+          <Field label="Récolte prévue" type="date" value={draft.dateRecoltePrev} onChange={(v) => setDraft({ ...draft, dateRecoltePrev: v })} />
+          <Field label="Rendement prévu (kg)" type="number" value={String(draft.rendementPrev)} onChange={(v) => setDraft({ ...draft, rendementPrev: Number(v) || 0 })} />
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Statut</label>
+            <select value={draft.statut} onChange={(e) => setDraft({ ...draft, statut: e.target.value as Parcelle["statut"] })} className="w-full mt-1 border rounded-md px-3 py-2 bg-background">
+              <option value="PREPARATION">Préparation</option>
+              <option value="SEME">Semé</option>
+              <option value="CROISSANCE">Croissance</option>
+              <option value="RECOLTE">Récolte</option>
+              <option value="REPOS">Repos</option>
+            </select>
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <button onClick={save} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold">
+            {editingId ? <><Save size={16} /> Mettre à jour</> : <><Plus size={16} /> Ajouter</>}
+          </button>
+          {editingId && (
+            <button onClick={cancel} className="px-4 py-2 rounded-md border">Annuler</button>
+          )}
+        </div>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {f.parcelles.map((p) => (
+          <div key={p.id} className={`bg-card border rounded-lg p-3 ${editingId === p.id ? "ring-2 ring-amber-400" : ""}`}>
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-3">
+              <div>
+                <div className="font-bold">{p.nom}</div>
+                <div className="text-xs text-muted-foreground">{p.culture} {p.variete && `(${p.variete})`}</div>
+              </div>
+              <div className="flex gap-1">
+                <button onClick={() => startEdit(p)} className="text-emerald-700 hover:bg-emerald-50 p-1 rounded" title="Modifier"><Edit3 size={14} /></button>
+                <button onClick={() => remove(p.id)} className="text-red-600 hover:bg-red-50 p-1 rounded" title="Supprimer"><Trash2 size={14} /></button>
+              </div>
+            </div>
+            <div className="mt-2 text-xs space-y-0.5">
+              <div>Superficie : <b>{p.superficie} ha</b></div>
+              <div>Semis : {p.dateSemis || "—"}</div>
+              <div>Récolte prév. : {p.dateRecoltePrev || "—"}</div>
+              <div>Rendement prév. : {p.rendementPrev} kg</div>
+            </div>
+            <span className="mt-2 inline-block text-[10px] font-bold px-2 py-1 rounded bg-emerald-50 text-emerald-700">{p.statut}</span>
+          </div>
+        ))}
+        {f.parcelles.length === 0 && <div className="text-sm text-muted-foreground">Aucune parcelle.</div>}
+      </div>
+    </div>
+  );
+}
+
+// ---- Animaux ----
+function AnimauxTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const emptyDraft = (): Animal => ({
+    id: uid(), espece: "", race: "", nombre: 0, age: "", sante: "BONNE", notes: "",
+  });
+  const [draft, setDraft] = useState<Animal>(emptyDraft);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  function save() {
+    if (!draft.espece.trim()) return alert("Espèce requise");
+    if (editingId) {
+      persist({ ...f, animaux: f.animaux.map((a) => a.id === editingId ? draft : a) });
+    } else {
+      persist({ ...f, animaux: [...f.animaux, draft] });
+    }
+    setDraft(emptyDraft());
+    setEditingId(null);
+  }
+  function startEdit(a: Animal) {
+    setDraft({ ...a });
+    setEditingId(a.id);
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  function cancel() { setDraft(emptyDraft()); setEditingId(null); }
+  function remove(id: string) {
+    if (!confirm("Supprimer ce lot d'animaux ?")) return;
+    persist({ ...f, animaux: f.animaux.filter((a) => a.id !== id) });
+    if (editingId === id) cancel();
+  }
+  return (
+    <div className="space-y-4">
+      <div className="bg-card border rounded-lg p-4 space-y-3">
+        <h3 className="font-semibold">Pâturage</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field
+            label="Superficie totale du pâturage (ha)"
+            type="number"
+            value={String(f.superficiePaturage ?? 0)}
+            onChange={(v) => persist({ ...f, superficiePaturage: Number(v) || 0 })}
+          />
+        </div>
+      </div>
+      <div className={`bg-card border rounded-lg p-4 space-y-3 ${editingId ? "ring-2 ring-amber-400" : ""}`}>
+        <h3 className="font-semibold">{editingId ? "Modifier le lot d'animaux" : "Ajouter un lot d'animaux"}</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Espèce * (Bovin, Volaille…)" value={draft.espece} onChange={(v) => setDraft({ ...draft, espece: v })} />
+          <Field label="Race" value={draft.race} onChange={(v) => setDraft({ ...draft, race: v })} />
+          <Field label="Nombre" type="number" value={String(draft.nombre)} onChange={(v) => setDraft({ ...draft, nombre: Number(v) || 0 })} />
+          <Field label="Âge moyen" value={draft.age} onChange={(v) => setDraft({ ...draft, age: v })} />
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">État sanitaire</label>
+            <select value={draft.sante} onChange={(e) => setDraft({ ...draft, sante: e.target.value as Animal["sante"] })} className="w-full mt-1 border rounded-md px-3 py-2 bg-background">
+              <option value="BONNE">Bonne</option>
+              <option value="MOYENNE">Moyenne</option>
+              <option value="MALADE">Malade</option>
+            </select>
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <button onClick={save} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold">
+            {editingId ? <><Save size={16} /> Mettre à jour</> : <><Plus size={16} /> Ajouter</>}
+          </button>
+          {editingId && (
+            <button onClick={cancel} className="px-4 py-2 rounded-md border">Annuler</button>
+          )}
+        </div>
+      </div>
+
+      <div className="bg-card border rounded-lg overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted text-xs">
+            <tr><th className="p-2 text-left">Espèce</th><th className="p-2 text-left">Race</th><th className="p-2 text-right">Nombre</th><th className="p-2 text-left">Âge</th><th className="p-2 text-left">Santé</th><th></th></tr>
+          </thead>
+          <tbody>
+            {f.animaux.map((a) => (
+              <tr key={a.id} className={`border-t ${editingId === a.id ? "bg-amber-50" : ""}`}>
+                <td className="p-2 font-medium">{a.espece}</td>
+                <td className="p-2">{a.race}</td>
+                <td className="p-2 text-right font-semibold">{a.nombre}</td>
+                <td className="p-2">{a.age}</td>
+                <td className="p-2">
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                    a.sante === "BONNE" ? "bg-emerald-100 text-emerald-700" :
+                    a.sante === "MOYENNE" ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-700"
+                  }`}>{a.sante}</span>
+                </td>
+                <td className="p-2 text-right">
+                  <div className="inline-flex gap-1">
+                    <button onClick={() => startEdit(a)} className="text-emerald-700 hover:bg-emerald-50 p-1 rounded" title="Modifier"><Edit3 size={14} /></button>
+                    <button onClick={() => remove(a.id)} className="text-red-600 hover:bg-red-50 p-1 rounded" title="Supprimer"><Trash2 size={14} /></button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {f.animaux.length === 0 && <tr><td colSpan={6} className="p-4 text-center text-muted-foreground">Aucun animal.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ---- Tâches ----
+function TachesTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const [draft, setDraft] = useState<TacheFerme>({
+    id: uid(), libelle: "", type: "AUTRE", date: today(), fait: false, responsable: "", notes: "",
+  });
+  function add() {
+    if (!draft.libelle.trim()) return alert("Libellé requis");
+    persist({ ...f, taches: [...f.taches, draft] });
+    setDraft({ ...draft, id: uid(), libelle: "", responsable: "", notes: "" });
+  }
+  function toggle(id: string) {
+    persist({ ...f, taches: f.taches.map((t) => t.id === id ? { ...t, fait: !t.fait } : t) });
+  }
+  function remove(id: string) {
+    persist({ ...f, taches: f.taches.filter((t) => t.id !== id) });
+  }
+  const sorted = [...f.taches].sort((a, b) => Number(a.fait) - Number(b.fait) || a.date.localeCompare(b.date));
+  return (
+    <div className="space-y-4">
+      <div className="bg-card border rounded-lg p-4 space-y-3">
+        <h3 className="font-semibold">Ajouter une tâche</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Libellé *" value={draft.libelle} onChange={(v) => setDraft({ ...draft, libelle: v })} />
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Type</label>
+            <select value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value as TacheFerme["type"] })} className="w-full mt-1 border rounded-md px-3 py-2 bg-background">
+              <option value="IRRIGATION">Irrigation</option>
+              <option value="FERTILISATION">Fertilisation</option>
+              <option value="TRAITEMENT">Traitement</option>
+              <option value="RECOLTE">Récolte</option>
+              <option value="ELEVAGE">Élevage</option>
+              <option value="ENTRETIEN">Entretien</option>
+              <option value="AUTRE">Autre</option>
+            </select>
+          </div>
+          <Field label="Date" type="date" value={draft.date} onChange={(v) => setDraft({ ...draft, date: v })} />
+          <Field label="Responsable" value={draft.responsable} onChange={(v) => setDraft({ ...draft, responsable: v })} />
+        </div>
+        <button onClick={add} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold">
+          <Plus size={16} /> Ajouter
+        </button>
+      </div>
+      <div className="bg-card border rounded-lg divide-y">
+        {sorted.map((t) => (
+          <div key={t.id} className="flex items-center gap-3 p-3">
+            <button onClick={() => toggle(t.id)} className="shrink-0">
+              {t.fait ? <CheckCircle2 className="text-emerald-600" size={20} /> : <Circle className="text-muted-foreground" size={20} />}
+            </button>
+            <div className="flex-1 min-w-0">
+              <div className={`font-medium ${t.fait ? "line-through text-muted-foreground" : ""}`}>{t.libelle}</div>
+              <div className="text-xs text-muted-foreground">{t.type} · {t.date} {t.responsable && `· ${t.responsable}`}</div>
+            </div>
+            <button onClick={() => remove(t.id)} className="text-red-600 hover:bg-red-50 p-1 rounded"><Trash2 size={14} /></button>
+          </div>
+        ))}
+        {sorted.length === 0 && <div className="p-4 text-center text-sm text-muted-foreground">Aucune tâche.</div>}
+      </div>
+    </div>
+  );
+}
+
+// ---- Récoltes ----
+function RecoltesTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const [draft, setDraft] = useState<Recolte>({
+    id: uid(), date: today(), culture: "", parcelle: "", quantite: 0, prixUnit: 0, notes: "",
+  });
+  function add() {
+    if (!draft.culture.trim()) return alert("Culture requise");
+    persist({ ...f, recoltes: [draft, ...f.recoltes] });
+    setDraft({ ...draft, id: uid(), culture: "", parcelle: "", quantite: 0, prixUnit: 0, notes: "" });
+  }
+  function remove(id: string) {
+    persist({ ...f, recoltes: f.recoltes.filter((r) => r.id !== id) });
+  }
+  const total = f.recoltes.reduce((s, r) => s + r.quantite * r.prixUnit, 0);
+  return (
+    <div className="space-y-4">
+      <div className="bg-card border rounded-lg p-4 space-y-3">
+        <h3 className="font-semibold">Enregistrer une récolte</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Date" type="date" value={draft.date} onChange={(v) => setDraft({ ...draft, date: v })} />
+          <Field label="Culture *" value={draft.culture} onChange={(v) => setDraft({ ...draft, culture: v })} />
+          <Field label="Parcelle" value={draft.parcelle} onChange={(v) => setDraft({ ...draft, parcelle: v })} />
+          <Field label="Quantité (kg)" type="number" value={String(draft.quantite)} onChange={(v) => setDraft({ ...draft, quantite: Number(v) || 0 })} />
+          <Field label="Prix unitaire (FCFA/kg)" type="number" value={String(draft.prixUnit)} onChange={(v) => setDraft({ ...draft, prixUnit: Number(v) || 0 })} />
+        </div>
+        <button onClick={add} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold">
+          <Plus size={16} /> Enregistrer
+        </button>
+      </div>
+      <div className="bg-card border rounded-lg overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted text-xs">
+            <tr><th className="p-2 text-left">Date</th><th className="p-2 text-left">Culture</th><th className="p-2 text-left">Parcelle</th><th className="p-2 text-right">Qté (kg)</th><th className="p-2 text-right">PU</th><th className="p-2 text-right">Total</th><th></th></tr>
+          </thead>
+          <tbody>
+            {f.recoltes.map((r) => (
+              <tr key={r.id} className="border-t">
+                <td className="p-2">{r.date}</td>
+                <td className="p-2 font-medium">{r.culture}</td>
+                <td className="p-2">{r.parcelle}</td>
+                <td className="p-2 text-right">{r.quantite}</td>
+                <td className="p-2 text-right">{formatFCFA(r.prixUnit)}</td>
+                <td className="p-2 text-right font-semibold">{formatFCFA(r.quantite * r.prixUnit)}</td>
+                <td className="p-2 text-right"><button onClick={() => remove(r.id)} className="text-red-600 hover:bg-red-50 p-1 rounded"><Trash2 size={14} /></button></td>
+              </tr>
+            ))}
+            {f.recoltes.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-muted-foreground">Aucune récolte.</td></tr>}
+          </tbody>
+          {f.recoltes.length > 0 && (
+            <tfoot>
+              <tr className="border-t bg-muted/40 font-bold"><td colSpan={5} className="p-2 text-right">Total revenus</td><td className="p-2 text-right text-emerald-700">{formatFCFA(total)}</td><td></td></tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ---- Dépenses ----
+function DepensesTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const [draft, setDraft] = useState<DepenseFerme>({
+    id: uid(), date: today(), libelle: "", categorie: "SEMENCES", montant: 0,
+  });
+  function add() {
+    if (!draft.libelle.trim()) return alert("Libellé requis");
+    persist({ ...f, depenses: [draft, ...f.depenses] });
+    setDraft({ ...draft, id: uid(), libelle: "", montant: 0 });
+  }
+  function remove(id: string) {
+    persist({ ...f, depenses: f.depenses.filter((d) => d.id !== id) });
+  }
+  const total = f.depenses.reduce((s, d) => s + d.montant, 0);
+  return (
+    <div className="space-y-4">
+      <div className="bg-card border rounded-lg p-4 space-y-3">
+        <h3 className="font-semibold">Enregistrer une dépense</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <Field label="Date" type="date" value={draft.date} onChange={(v) => setDraft({ ...draft, date: v })} />
+          <Field label="Libellé *" value={draft.libelle} onChange={(v) => setDraft({ ...draft, libelle: v })} />
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Catégorie</label>
+            <select value={draft.categorie} onChange={(e) => setDraft({ ...draft, categorie: e.target.value as DepenseFerme["categorie"] })} className="w-full mt-1 border rounded-md px-3 py-2 bg-background">
+              <option value="SEMENCES">Semences</option>
+              <option value="ENGRAIS">Engrais</option>
+              <option value="PESTICIDES">Pesticides</option>
+              <option value="MAIN_OEUVRE">Main d'œuvre</option>
+              <option value="EQUIPEMENT">Équipement</option>
+              <option value="ELEVAGE">Élevage</option>
+              <option value="EAU">Eau / Irrigation</option>
+              <option value="CARBURANT">Carburant</option>
+              <option value="AUTRE">Autre</option>
+            </select>
+          </div>
+          <Field label="Montant (FCFA)" type="number" value={String(draft.montant)} onChange={(v) => setDraft({ ...draft, montant: Number(v) || 0 })} />
+        </div>
+        <button onClick={add} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold">
+          <Plus size={16} /> Enregistrer
+        </button>
+      </div>
+      <div className="bg-card border rounded-lg overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted text-xs">
+            <tr><th className="p-2 text-left">Date</th><th className="p-2 text-left">Libellé</th><th className="p-2 text-left">Catégorie</th><th className="p-2 text-right">Montant</th><th></th></tr>
+          </thead>
+          <tbody>
+            {f.depenses.map((d) => (
+              <tr key={d.id} className="border-t">
+                <td className="p-2">{d.date}</td>
+                <td className="p-2 font-medium">{d.libelle}</td>
+                <td className="p-2"><span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-700">{d.categorie}</span></td>
+                <td className="p-2 text-right font-semibold">{formatFCFA(d.montant)}</td>
+                <td className="p-2 text-right"><button onClick={() => remove(d.id)} className="text-red-600 hover:bg-red-50 p-1 rounded"><Trash2 size={14} /></button></td>
+              </tr>
+            ))}
+            {f.depenses.length === 0 && <tr><td colSpan={5} className="p-4 text-center text-muted-foreground">Aucune dépense.</td></tr>}
+          </tbody>
+          {f.depenses.length > 0 && (
+            <tfoot>
+              <tr className="border-t bg-muted/40 font-bold"><td colSpan={3} className="p-2 text-right">Total dépenses</td><td className="p-2 text-right text-red-700">{formatFCFA(total)}</td><td></td></tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ---- Info ----
+function InfoTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const [draft, setDraft] = useState<Ferme>(f);
+  return (
+    <div className="bg-card border rounded-lg p-4 space-y-3">
+      <h3 className="font-semibold">Informations générales</h3>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="Nom" value={draft.nom} onChange={(v) => setDraft({ ...draft, nom: v })} />
+        <Field label="Propriétaire" value={draft.proprietaire} onChange={(v) => setDraft({ ...draft, proprietaire: v })} />
+        <Field label="Localisation" value={draft.localisation} onChange={(v) => setDraft({ ...draft, localisation: v })} />
+        <Field label="Superficie (ha)" type="number" value={String(draft.superficie)} onChange={(v) => setDraft({ ...draft, superficie: Number(v) || 0 })} />
+        <div>
+          <label className="text-xs font-medium text-muted-foreground">Type</label>
+          <select value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value as Ferme["type"] })} className="w-full mt-1 border rounded-md px-3 py-2 bg-background">
+            <option value="MIXTE">Mixte</option>
+            <option value="VEGETALE">Végétale</option>
+            <option value="ANIMALE">Animale</option>
+          </select>
+        </div>
+        <Field label="Date de création" type="date" value={draft.dateCreation} onChange={(v) => setDraft({ ...draft, dateCreation: v })} />
+      </div>
+      <div>
+        <label className="text-xs font-medium text-muted-foreground">Notes</label>
+        <textarea value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} className="w-full mt-1 border rounded-md px-3 py-2 bg-background min-h-[80px]" />
+      </div>
+      <button onClick={() => persist(draft)} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold">
+        <Save size={16} /> Enregistrer
+      </button>
+    </div>
+  );
+}
+
+// ---- Ouvriers ----
+function OuvriersTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const ouvriers = f.ouvriers ?? [];
+  const paiements = f.paiements ?? [];
+  const emptyOuvrier = (): OuvrierFerme => ({
+    id: uid(), nom: "", prenom: "", role: "", telephone: "", salaireBase: 0, dateEmbauche: today(), actif: true,
+  });
+  const [oDraft, setODraft] = useState<OuvrierFerme>(emptyOuvrier);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [pDraft, setPDraft] = useState<PaiementOuvrierFerme>({
+    id: uid(), date: today(), ouvrierId: "", ouvrier: "", montant: 0, type: "SALAIRE", notes: "",
+  });
+  function saveOuvrier() {
+    if (!oDraft.nom.trim() && !oDraft.prenom.trim()) return alert("Nom ou prénom requis");
+    if (editingId) {
+      persist({ ...f, ouvriers: ouvriers.map((o) => o.id === editingId ? oDraft : o) });
+    } else {
+      persist({ ...f, ouvriers: [...ouvriers, oDraft] });
+    }
+    setODraft(emptyOuvrier());
+    setEditingId(null);
+  }
+  function startEditOuvrier(o: OuvrierFerme) {
+    setODraft({ ...o });
+    setEditingId(o.id);
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  function cancelEdit() { setODraft(emptyOuvrier()); setEditingId(null); }
+  function rmOuvrier(id: string) {
+    if (!confirm("Supprimer cet ouvrier ?")) return;
+    persist({ ...f, ouvriers: ouvriers.filter((o) => o.id !== id) });
+    if (editingId === id) cancelEdit();
+  }
+  function addPaiement() {
+    if (!pDraft.ouvrierId) return alert("Choisir un ouvrier");
+    if (pDraft.montant <= 0) return alert("Montant invalide");
+    const o = ouvriers.find((x) => x.id === pDraft.ouvrierId);
+    const entry = { ...pDraft, ouvrier: o ? `${o.prenom} ${o.nom}` : pDraft.ouvrier };
+    persist({ ...f, paiements: [entry, ...paiements] });
+    setPDraft({ ...pDraft, id: uid(), montant: 0, notes: "" });
+  }
+  function rmPaiement(id: string) {
+    persist({ ...f, paiements: paiements.filter((p) => p.id !== id) });
+  }
+  const totalPaie = paiements.reduce((s, p) => s + p.montant, 0);
+  const totalSalaires = ouvriers.filter((o) => o.actif).reduce((s, o) => s + o.salaireBase, 0);
+  return (
+    <div className="space-y-4">
+      <div className={`bg-card border rounded-lg p-4 space-y-3 ${editingId ? "ring-2 ring-amber-400" : ""}`}>
+        <h3 className="font-semibold">{editingId ? "Modifier l'ouvrier" : "Ajouter un ouvrier"}</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Prénom" value={oDraft.prenom} onChange={(v) => setODraft({ ...oDraft, prenom: v })} />
+          <Field label="Nom" value={oDraft.nom} onChange={(v) => setODraft({ ...oDraft, nom: v })} />
+          <Field label="Rôle / Poste" value={oDraft.role} onChange={(v) => setODraft({ ...oDraft, role: v })} />
+          <Field label="Téléphone" value={oDraft.telephone} onChange={(v) => setODraft({ ...oDraft, telephone: v })} />
+          <Field label="Salaire de base (FCFA/mois)" type="number" value={String(oDraft.salaireBase)} onChange={(v) => setODraft({ ...oDraft, salaireBase: Number(v) || 0 })} />
+          <Field label="Date d'embauche" type="date" value={oDraft.dateEmbauche} onChange={(v) => setODraft({ ...oDraft, dateEmbauche: v })} />
+        </div>
+        <div className="flex gap-2">
+          <button onClick={saveOuvrier} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold">
+            {editingId ? <><Save size={16} /> Mettre à jour</> : <><Plus size={16} /> Ajouter ouvrier</>}
+          </button>
+          {editingId && (
+            <button onClick={cancelEdit} className="px-4 py-2 rounded-md border">Annuler</button>
+          )}
+        </div>
+      </div>
+      <div className="bg-card border rounded-lg overflow-x-auto">
+        <div className="p-3 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 text-sm">
+          <span><b>{ouvriers.length}</b> ouvrier(s) · <b>{ouvriers.filter((o) => o.actif).length}</b> actif(s)</span>
+          <span className="text-muted-foreground">Masse salariale : <b className="text-foreground">{formatFCFA(totalSalaires)}</b>/mois</span>
+        </div>
+        <table className="w-full text-sm">
+          <thead className="bg-muted text-xs">
+            <tr><th className="p-2 text-left">Nom</th><th className="p-2 text-left">Rôle</th><th className="p-2 text-left">Tél</th><th className="p-2 text-right">Salaire</th><th className="p-2 text-left">Embauche</th><th className="p-2 text-center">Actif</th><th></th></tr>
+          </thead>
+          <tbody>
+            {ouvriers.map((o) => (
+              <tr key={o.id} className={`border-t ${editingId === o.id ? "bg-amber-50" : ""}`}>
+                <td className="p-2 font-medium">{o.prenom} {o.nom}</td>
+                <td className="p-2">{o.role}</td>
+                <td className="p-2">{o.telephone}</td>
+                <td className="p-2 text-right">{formatFCFA(o.salaireBase)}</td>
+                <td className="p-2">{o.dateEmbauche}</td>
+                <td className="p-2 text-center">
+                  <input type="checkbox" checked={o.actif} onChange={(e) => persist({ ...f, ouvriers: ouvriers.map((x) => x.id === o.id ? { ...x, actif: e.target.checked } : x) })} />
+                </td>
+                <td className="p-2 text-right">
+                  <div className="inline-flex gap-1">
+                    <button onClick={() => startEditOuvrier(o)} className="text-emerald-700 hover:bg-emerald-50 p-1 rounded" title="Modifier"><Edit3 size={14} /></button>
+                    <button onClick={() => rmOuvrier(o.id)} className="text-red-600 hover:bg-red-50 p-1 rounded" title="Supprimer"><Trash2 size={14} /></button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {ouvriers.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-muted-foreground">Aucun ouvrier.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="bg-card border rounded-lg p-4 space-y-3">
+        <h3 className="font-semibold flex items-center gap-2"><Banknote size={16} /> Enregistrer un paiement</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Ouvrier</label>
+            <select value={pDraft.ouvrierId} onChange={(e) => setPDraft({ ...pDraft, ouvrierId: e.target.value })} className="w-full mt-1 border rounded-md px-3 py-2 bg-background">
+              <option value="">— Choisir —</option>
+              {ouvriers.map((o) => <option key={o.id} value={o.id}>{o.prenom} {o.nom}</option>)}
+            </select>
+          </div>
+          <Field label="Date" type="date" value={pDraft.date} onChange={(v) => setPDraft({ ...pDraft, date: v })} />
+          <Field label="Montant (FCFA)" type="number" value={String(pDraft.montant)} onChange={(v) => setPDraft({ ...pDraft, montant: Number(v) || 0 })} />
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Type</label>
+            <select value={pDraft.type} onChange={(e) => setPDraft({ ...pDraft, type: e.target.value as PaiementOuvrierFerme["type"] })} className="w-full mt-1 border rounded-md px-3 py-2 bg-background">
+              <option value="SALAIRE">Salaire</option>
+              <option value="AVANCE">Avance</option>
+              <option value="PRIME">Prime</option>
+              <option value="AUTRE">Autre</option>
+            </select>
+          </div>
+        </div>
+        <Field label="Notes" value={pDraft.notes} onChange={(v) => setPDraft({ ...pDraft, notes: v })} />
+        <button onClick={addPaiement} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold">
+          <Plus size={16} /> Enregistrer paiement
+        </button>
+      </div>
+      <div className="bg-card border rounded-lg overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted text-xs">
+            <tr><th className="p-2 text-left">Date</th><th className="p-2 text-left">Ouvrier</th><th className="p-2 text-left">Type</th><th className="p-2 text-right">Montant</th><th className="p-2 text-left">Notes</th><th></th></tr>
+          </thead>
+          <tbody>
+            {paiements.map((p) => (
+              <tr key={p.id} className="border-t">
+                <td className="p-2">{p.date}</td>
+                <td className="p-2 font-medium">{p.ouvrier}</td>
+                <td className="p-2"><span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-700">{p.type}</span></td>
+                <td className="p-2 text-right font-semibold">{formatFCFA(p.montant)}</td>
+                <td className="p-2 text-xs">{p.notes}</td>
+                <td className="p-2 text-right whitespace-nowrap">
+                  <button onClick={() => printPaiement(f, p)} className="text-emerald-700 hover:bg-emerald-50 p-1 rounded mr-1" title="Imprimer reçu"><Printer size={14} /></button>
+                  <button onClick={() => rmPaiement(p.id)} className="text-red-600 hover:bg-red-50 p-1 rounded"><Trash2 size={14} /></button>
+                </td>
+              </tr>
+            ))}
+            {paiements.length === 0 && <tr><td colSpan={6} className="p-4 text-center text-muted-foreground">Aucun paiement.</td></tr>}
+          </tbody>
+          {paiements.length > 0 && (
+            <tfoot><tr className="border-t bg-muted/40 font-bold"><td colSpan={3} className="p-2 text-right">Total</td><td className="p-2 text-right text-red-700">{formatFCFA(totalPaie)}</td><td colSpan={2}></td></tr></tfoot>
+          )}
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ---- Documents (Devis / Factures) ----
+function DocumentsTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const docs = f.documents ?? [];
+  const nextNum = (type: "DEVIS" | "FACTURE") => {
+    const list = docs.filter((d) => d.type === type);
+    return list.length ? Math.max(...list.map((d) => d.numero)) + 1 : 1;
+  };
+  const [draft, setDraft] = useState<DocFerme>(() => ({
+    id: uid(), numero: nextNum("DEVIS"), type: "DEVIS", date: today(),
+    client: "", adresse: "", objet: "", lignes: [], total: 0, notes: "",
+  }));
+  const [ligne, setLigne] = useState<LigneDoc>({ designation: "", qte: 1, prix: 0 });
+  const total = draft.lignes.reduce((s, l) => s + l.qte * l.prix, 0);
+  function addLigne() {
+    if (!ligne.designation.trim()) return;
+    setDraft({ ...draft, lignes: [...draft.lignes, ligne] });
+    setLigne({ designation: "", qte: 1, prix: 0 });
+  }
+  function rmLigne(i: number) {
+    setDraft({ ...draft, lignes: draft.lignes.filter((_, k) => k !== i) });
+  }
+  function save() {
+    if (!draft.client.trim()) return alert("Client requis");
+    if (draft.lignes.length === 0) return alert("Ajoutez au moins une ligne");
+    const entry = { ...draft, total };
+    persist({ ...f, documents: [entry, ...docs] });
+    setDraft({ id: uid(), numero: nextNum(draft.type), type: draft.type, date: today(), client: "", adresse: "", objet: "", lignes: [], total: 0, notes: "" });
+  }
+  function rm(id: string) {
+    persist({ ...f, documents: docs.filter((d) => d.id !== id) });
+  }
+  return (
+    <div className="space-y-4">
+      <div className="bg-card border rounded-lg p-4 space-y-3">
+        <h3 className="font-semibold">Créer un devis / une facture</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Type</label>
+            <select value={draft.type} onChange={(e) => { const t = e.target.value as "DEVIS" | "FACTURE"; setDraft({ ...draft, type: t, numero: nextNum(t) }); }} className="w-full mt-1 border rounded-md px-3 py-2 bg-background">
+              <option value="DEVIS">Devis</option>
+              <option value="FACTURE">Facture</option>
+            </select>
+          </div>
+          <Field label="N°" type="number" value={String(draft.numero)} onChange={(v) => setDraft({ ...draft, numero: Number(v) || 1 })} />
+          <Field label="Date" type="date" value={draft.date} onChange={(v) => setDraft({ ...draft, date: v })} />
+          <Field label="Client *" value={draft.client} onChange={(v) => setDraft({ ...draft, client: v })} />
+          <Field label="Adresse" value={draft.adresse} onChange={(v) => setDraft({ ...draft, adresse: v })} />
+          <div className="sm:col-span-3"><Field label="Objet" value={draft.objet} onChange={(v) => setDraft({ ...draft, objet: v })} /></div>
+        </div>
+        <div className="border-t pt-3 space-y-2">
+          <h4 className="text-sm font-semibold">Lignes</h4>
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+            <div className="sm:col-span-2"><Field label="Désignation" value={ligne.designation} onChange={(v) => setLigne({ ...ligne, designation: v })} /></div>
+            <Field label="Qté" type="number" value={String(ligne.qte)} onChange={(v) => setLigne({ ...ligne, qte: Number(v) || 0 })} />
+            <Field label="Prix unit." type="number" value={String(ligne.prix)} onChange={(v) => setLigne({ ...ligne, prix: Number(v) || 0 })} />
+            <div className="flex items-end"><button onClick={addLigne} className="w-full bg-muted px-3 py-2 rounded-md text-sm font-semibold inline-flex items-center justify-center gap-1"><Plus size={14} /> Ligne</button></div>
+          </div>
+          {draft.lignes.length > 0 && (
+            <table className="w-full text-sm border rounded-md">
+              <thead className="bg-muted text-xs"><tr><th className="p-2 text-left">Désignation</th><th className="p-2 text-right">Qté</th><th className="p-2 text-right">P.U.</th><th className="p-2 text-right">Total</th><th></th></tr></thead>
+              <tbody>
+                {draft.lignes.map((l, i) => (
+                  <tr key={i} className="border-t">
+                    <td className="p-2">{l.designation}</td><td className="p-2 text-right">{l.qte}</td><td className="p-2 text-right">{formatFCFA(l.prix)}</td><td className="p-2 text-right font-semibold">{formatFCFA(l.qte * l.prix)}</td>
+                    <td className="p-2 text-right"><button onClick={() => rmLigne(i)} className="text-red-600 p-1"><Trash2 size={12} /></button></td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr className="bg-muted/40 font-bold"><td colSpan={3} className="p-2 text-right">TOTAL</td><td className="p-2 text-right text-emerald-700">{formatFCFA(total)}</td><td></td></tr></tfoot>
+            </table>
+          )}
+        </div>
+        <Field label="Notes" value={draft.notes} onChange={(v) => setDraft({ ...draft, notes: v })} />
+        <button onClick={save} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold"><Save size={16} /> Enregistrer</button>
+      </div>
+      <div className="bg-card border rounded-lg overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted text-xs"><tr><th className="p-2 text-left">N°</th><th className="p-2 text-left">Type</th><th className="p-2 text-left">Date</th><th className="p-2 text-left">Client</th><th className="p-2 text-left">Objet</th><th className="p-2 text-right">Total</th><th></th></tr></thead>
+          <tbody>
+            {docs.map((d) => (
+              <tr key={d.id} className="border-t">
+                <td className="p-2 font-mono">{d.type[0]}-{String(d.numero).padStart(4, "0")}</td>
+                <td className="p-2"><span className={`text-[10px] font-bold px-2 py-0.5 rounded ${d.type === "DEVIS" ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"}`}>{d.type}</span></td>
+                <td className="p-2">{d.date}</td>
+                <td className="p-2 font-medium">{d.client}</td>
+                <td className="p-2 text-xs">{d.objet}</td>
+                <td className="p-2 text-right font-semibold">{formatFCFA(d.total)}</td>
+                <td className="p-2 text-right whitespace-nowrap">
+                  <button onClick={() => printDoc(f, d)} className="text-emerald-700 hover:bg-emerald-50 p-1 rounded mr-1"><Printer size={14} /></button>
+                  <button onClick={() => rm(d.id)} className="text-red-600 hover:bg-red-50 p-1 rounded"><Trash2 size={14} /></button>
+                </td>
+              </tr>
+            ))}
+            {docs.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-muted-foreground">Aucun document.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ---- Matériels ----
+function MaterielsTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const mats = f.materiels ?? [];
+  const [draft, setDraft] = useState<MaterielFerme>({
+    id: uid(), nom: "", categorie: "", etat: "BON", dateAcquisition: today(), valeur: 0, quantite: 1, notes: "",
+  });
+  function add() {
+    if (!draft.nom.trim()) return alert("Nom requis");
+    persist({ ...f, materiels: [...mats, draft] });
+    setDraft({ ...draft, id: uid(), nom: "", categorie: "", valeur: 0, quantite: 1, notes: "" });
+  }
+  function rm(id: string) { persist({ ...f, materiels: mats.filter((m) => m.id !== id) }); }
+  function changeEtat(id: string, etat: MaterielFerme["etat"]) {
+    persist({ ...f, materiels: mats.map((m) => m.id === id ? { ...m, etat } : m) });
+  }
+  const valeurTotale = mats.reduce((s, m) => s + m.valeur * m.quantite, 0);
+  const etatColor: Record<MaterielFerme["etat"], string> = {
+    NEUF: "bg-emerald-100 text-emerald-700",
+    BON: "bg-blue-100 text-blue-700",
+    USAGE: "bg-amber-100 text-amber-700",
+    EN_PANNE: "bg-orange-100 text-orange-700",
+    HORS_SERVICE: "bg-red-100 text-red-700",
+  };
+  return (
+    <div className="space-y-4">
+      <div className="bg-card border rounded-lg p-4 space-y-3">
+        <h3 className="font-semibold">Ajouter un matériel</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <Field label="Nom *" value={draft.nom} onChange={(v) => setDraft({ ...draft, nom: v })} />
+          <Field label="Catégorie" value={draft.categorie} onChange={(v) => setDraft({ ...draft, categorie: v })} />
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">État</label>
+            <select value={draft.etat} onChange={(e) => setDraft({ ...draft, etat: e.target.value as MaterielFerme["etat"] })} className="w-full mt-1 border rounded-md px-3 py-2 bg-background">
+              <option value="NEUF">Neuf</option><option value="BON">Bon état</option><option value="USAGE">Usagé</option><option value="EN_PANNE">En panne</option><option value="HORS_SERVICE">Hors service</option>
+            </select>
+          </div>
+          <Field label="Quantité" type="number" value={String(draft.quantite)} onChange={(v) => setDraft({ ...draft, quantite: Number(v) || 1 })} />
+          <Field label="Date d'acquisition" type="date" value={draft.dateAcquisition} onChange={(v) => setDraft({ ...draft, dateAcquisition: v })} />
+          <Field label="Valeur unitaire (FCFA)" type="number" value={String(draft.valeur)} onChange={(v) => setDraft({ ...draft, valeur: Number(v) || 0 })} />
+          <div className="sm:col-span-2"><Field label="Notes" value={draft.notes} onChange={(v) => setDraft({ ...draft, notes: v })} /></div>
+        </div>
+        <button onClick={add} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold"><Plus size={16} /> Ajouter</button>
+      </div>
+      <div className="bg-card border rounded-lg overflow-x-auto">
+        <div className="p-3 text-sm flex flex-col sm:flex-row sm:justify-between gap-3"><span><b>{mats.length}</b> matériel(s)</span><span>Valeur totale : <b>{formatFCFA(valeurTotale)}</b></span></div>
+        <table className="w-full text-sm">
+          <thead className="bg-muted text-xs"><tr><th className="p-2 text-left">Nom</th><th className="p-2 text-left">Catégorie</th><th className="p-2 text-left">État</th><th className="p-2 text-right">Qté</th><th className="p-2 text-right">Valeur unit.</th><th className="p-2 text-left">Acquis le</th><th></th></tr></thead>
+          <tbody>
+            {mats.map((m) => (
+              <tr key={m.id} className="border-t">
+                <td className="p-2 font-medium">{m.nom}</td>
+                <td className="p-2">{m.categorie}</td>
+                <td className="p-2">
+                  <select value={m.etat} onChange={(e) => changeEtat(m.id, e.target.value as MaterielFerme["etat"])} className={`text-[10px] font-bold px-2 py-1 rounded border-0 ${etatColor[m.etat]}`}>
+                    <option value="NEUF">NEUF</option><option value="BON">BON</option><option value="USAGE">USAGÉ</option><option value="EN_PANNE">EN PANNE</option><option value="HORS_SERVICE">HORS SERVICE</option>
+                  </select>
+                </td>
+                <td className="p-2 text-right">{m.quantite}</td>
+                <td className="p-2 text-right">{formatFCFA(m.valeur)}</td>
+                <td className="p-2">{m.dateAcquisition}</td>
+                <td className="p-2 text-right whitespace-nowrap">
+                  <button onClick={() => printMateriel(f, m)} className="text-emerald-700 hover:bg-emerald-50 p-1 rounded mr-1"><Printer size={14} /></button>
+                  <button onClick={() => rm(m.id)} className="text-red-600 hover:bg-red-50 p-1 rounded"><Trash2 size={14} /></button>
+                </td>
+              </tr>
+            ))}
+            {mats.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-muted-foreground">Aucun matériel.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ---- Achats ----
+function AchatsTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const achats = f.achats ?? [];
+  const [draft, setDraft] = useState<AchatFerme>({
+    id: uid(), date: today(), fournisseur: "", designation: "", qte: 1, prixUnit: 0, notes: "",
+  });
+  function add() {
+    if (!draft.designation.trim()) return alert("Désignation requise");
+    persist({ ...f, achats: [draft, ...achats] });
+    setDraft({ ...draft, id: uid(), fournisseur: "", designation: "", qte: 1, prixUnit: 0, notes: "" });
+  }
+  function rm(id: string) { persist({ ...f, achats: achats.filter((a) => a.id !== id) }); }
+  const total = achats.reduce((s, a) => s + a.qte * a.prixUnit, 0);
+  return (
+    <div className="space-y-4">
+      <div className="bg-card border rounded-lg p-4 space-y-3">
+        <h3 className="font-semibold">Enregistrer un achat</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Date" type="date" value={draft.date} onChange={(v) => setDraft({ ...draft, date: v })} />
+          <Field label="Fournisseur" value={draft.fournisseur} onChange={(v) => setDraft({ ...draft, fournisseur: v })} />
+          <Field label="Désignation *" value={draft.designation} onChange={(v) => setDraft({ ...draft, designation: v })} />
+          <Field label="Quantité" type="number" value={String(draft.qte)} onChange={(v) => setDraft({ ...draft, qte: Number(v) || 0 })} />
+          <Field label="Prix unitaire" type="number" value={String(draft.prixUnit)} onChange={(v) => setDraft({ ...draft, prixUnit: Number(v) || 0 })} />
+          <Field label="Notes" value={draft.notes} onChange={(v) => setDraft({ ...draft, notes: v })} />
+        </div>
+        <button onClick={add} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold"><Plus size={16} /> Enregistrer</button>
+      </div>
+      <div className="bg-card border rounded-lg overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted text-xs"><tr><th className="p-2 text-left">Date</th><th className="p-2 text-left">Fournisseur</th><th className="p-2 text-left">Désignation</th><th className="p-2 text-right">Qté</th><th className="p-2 text-right">P.U.</th><th className="p-2 text-right">Total</th><th></th></tr></thead>
+          <tbody>
+            {achats.map((a) => (
+              <tr key={a.id} className="border-t">
+                <td className="p-2">{a.date}</td><td className="p-2">{a.fournisseur}</td><td className="p-2 font-medium">{a.designation}</td>
+                <td className="p-2 text-right">{a.qte}</td><td className="p-2 text-right">{formatFCFA(a.prixUnit)}</td>
+                <td className="p-2 text-right font-semibold">{formatFCFA(a.qte * a.prixUnit)}</td>
+                <td className="p-2 text-right whitespace-nowrap">
+                  <button onClick={() => printAchat(f, a)} className="text-emerald-700 hover:bg-emerald-50 p-1 rounded mr-1"><Printer size={14} /></button>
+                  <button onClick={() => rm(a.id)} className="text-red-600 hover:bg-red-50 p-1 rounded"><Trash2 size={14} /></button>
+                </td>
+              </tr>
+            ))}
+            {achats.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-muted-foreground">Aucun achat.</td></tr>}
+          </tbody>
+          {achats.length > 0 && <tfoot><tr className="border-t bg-muted/40 font-bold"><td colSpan={5} className="p-2 text-right">Total</td><td className="p-2 text-right text-red-700">{formatFCFA(total)}</td><td></td></tr></tfoot>}
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ---- Ventes ----
+function VentesTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const ventes = f.ventes ?? [];
+  const nextNum = () => ventes.length ? Math.max(...ventes.map((v) => v.numero)) + 1 : 1;
+  const [draft, setDraft] = useState<VenteFerme>(() => ({
+    id: uid(), numero: nextNum(), date: today(), client: "", designation: "", qte: 1, prixUnit: 0, paiement: "ESPECES", notes: "",
+  }));
+  function add() {
+    if (!draft.designation.trim()) return alert("Désignation requise");
+    persist({ ...f, ventes: [draft, ...ventes] });
+    setDraft({ id: uid(), numero: nextNum() + 1, date: today(), client: "", designation: "", qte: 1, prixUnit: 0, paiement: "ESPECES", notes: "" });
+  }
+  function rm(id: string) { persist({ ...f, ventes: ventes.filter((v) => v.id !== id) }); }
+  const total = ventes.reduce((s, v) => s + v.qte * v.prixUnit, 0);
+  return (
+    <div className="space-y-4">
+      <div className="bg-card border rounded-lg p-4 space-y-3">
+        <h3 className="font-semibold">Enregistrer une vente</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <Field label="N°" type="number" value={String(draft.numero)} onChange={(v) => setDraft({ ...draft, numero: Number(v) || 1 })} />
+          <Field label="Date" type="date" value={draft.date} onChange={(v) => setDraft({ ...draft, date: v })} />
+          <Field label="Client" value={draft.client} onChange={(v) => setDraft({ ...draft, client: v })} />
+          <Field label="Désignation *" value={draft.designation} onChange={(v) => setDraft({ ...draft, designation: v })} />
+          <Field label="Quantité" type="number" value={String(draft.qte)} onChange={(v) => setDraft({ ...draft, qte: Number(v) || 0 })} />
+          <Field label="Prix unitaire" type="number" value={String(draft.prixUnit)} onChange={(v) => setDraft({ ...draft, prixUnit: Number(v) || 0 })} />
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Paiement</label>
+            <select value={draft.paiement} onChange={(e) => setDraft({ ...draft, paiement: e.target.value as VenteFerme["paiement"] })} className="w-full mt-1 border rounded-md px-3 py-2 bg-background">
+              <option value="ESPECES">Espèces</option><option value="MOBILE">Mobile Money</option><option value="CHEQUE">Chèque</option><option value="VIREMENT">Virement</option><option value="CREDIT">Crédit</option>
+            </select>
+          </div>
+          <Field label="Notes" value={draft.notes} onChange={(v) => setDraft({ ...draft, notes: v })} />
+        </div>
+        <div className="text-sm">Total : <b className="text-emerald-700">{formatFCFA(draft.qte * draft.prixUnit)}</b></div>
+        <button onClick={add} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold"><Plus size={16} /> Enregistrer</button>
+      </div>
+      <div className="bg-card border rounded-lg overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted text-xs"><tr><th className="p-2 text-left">N°</th><th className="p-2 text-left">Date</th><th className="p-2 text-left">Client</th><th className="p-2 text-left">Désignation</th><th className="p-2 text-right">Qté</th><th className="p-2 text-right">Total</th><th className="p-2 text-left">Paiement</th><th></th></tr></thead>
+          <tbody>
+            {ventes.map((v) => (
+              <tr key={v.id} className="border-t">
+                <td className="p-2 font-mono">V-{String(v.numero).padStart(4, "0")}</td>
+                <td className="p-2">{v.date}</td><td className="p-2">{v.client}</td>
+                <td className="p-2 font-medium">{v.designation}</td>
+                <td className="p-2 text-right">{v.qte}</td>
+                <td className="p-2 text-right font-semibold">{formatFCFA(v.qte * v.prixUnit)}</td>
+                <td className="p-2 text-xs">{v.paiement}</td>
+                <td className="p-2 text-right whitespace-nowrap">
+                  <button onClick={() => printVente(f, v)} className="text-emerald-700 hover:bg-emerald-50 p-1 rounded mr-1"><Printer size={14} /></button>
+                  <button onClick={() => rm(v.id)} className="text-red-600 hover:bg-red-50 p-1 rounded"><Trash2 size={14} /></button>
+                </td>
+              </tr>
+            ))}
+            {ventes.length === 0 && <tr><td colSpan={8} className="p-4 text-center text-muted-foreground">Aucune vente.</td></tr>}
+          </tbody>
+          {ventes.length > 0 && <tfoot><tr className="border-t bg-muted/40 font-bold"><td colSpan={5} className="p-2 text-right">Total</td><td className="p-2 text-right text-emerald-700">{formatFCFA(total)}</td><td colSpan={2}></td></tr></tfoot>}
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ---- Gérance ----
+function GeranceTab({ f, persist }: { f: Ferme; persist: (n: Ferme) => void }) {
+  const rapports = f.rapports ?? [];
+  const [draft, setDraft] = useState<RapportGerance>({
+    id: uid(), date: today(), auteur: "", titre: "", contenu: "",
+  });
+  function add() {
+    if (!draft.titre.trim()) return alert("Titre requis");
+    persist({ ...f, rapports: [draft, ...rapports] });
+    setDraft({ id: uid(), date: today(), auteur: "", titre: "", contenu: "" });
+  }
+  function rm(id: string) { persist({ ...f, rapports: rapports.filter((r) => r.id !== id) }); }
+  return (
+    <div className="space-y-4">
+      <div className="bg-card border rounded-lg p-4 space-y-3">
+        <h3 className="font-semibold flex items-center gap-2"><ClipboardList size={16} /> Nouveau rapport de gérance</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Date" type="date" value={draft.date} onChange={(v) => setDraft({ ...draft, date: v })} />
+          <Field label="Auteur / Gérant" value={draft.auteur} onChange={(v) => setDraft({ ...draft, auteur: v })} />
+          <Field label="Titre *" value={draft.titre} onChange={(v) => setDraft({ ...draft, titre: v })} />
+        </div>
+        <div>
+          <label className="text-xs font-medium text-muted-foreground">Contenu du rapport</label>
+          <textarea value={draft.contenu} onChange={(e) => setDraft({ ...draft, contenu: e.target.value })} className="w-full mt-1 border rounded-md px-3 py-2 bg-background min-h-[120px]" placeholder="Activités, observations, décisions, recommandations…" />
+        </div>
+        <button onClick={add} className="inline-flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-md font-semibold"><Save size={16} /> Enregistrer</button>
+      </div>
+      <div className="space-y-3">
+        {rapports.map((r) => (
+          <div key={r.id} className="bg-card border rounded-lg p-4">
+            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 gap-2">
+              <div>
+                <div className="font-bold">{r.titre}</div>
+                <div className="text-xs text-muted-foreground">{r.date} · {r.auteur || "—"}</div>
+              </div>
+              <div className="flex gap-1">
+                <button onClick={() => printRapport(f, r)} className="text-emerald-700 hover:bg-emerald-50 p-1.5 rounded"><Printer size={14} /></button>
+                <button onClick={() => rm(r.id)} className="text-red-600 hover:bg-red-50 p-1.5 rounded"><Trash2 size={14} /></button>
+              </div>
+            </div>
+            <div className="mt-2 text-sm whitespace-pre-wrap">{r.contenu}</div>
+          </div>
+        ))}
+        {rapports.length === 0 && <div className="text-sm text-muted-foreground text-center p-4">Aucun rapport.</div>}
+      </div>
+    </div>
+  );
+}

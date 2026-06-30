@@ -1,0 +1,174 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { AppShell } from "@/components/AppShell";
+import { useEffect, useRef, useState } from "react";
+import {
+  Parametres,
+  getParams,
+  setParams,
+  getArticles, setArticles,
+  getClients, setClients,
+  getFactures, setFactures,
+  getCommandes, setCommandes,
+  getLivraisons, setLivraisons,
+  getMouvements, setMouvements,
+  getVentes, setVentes,
+  getProjets, setProjets,
+  getFermes, setFermes,
+  useStoreSync,
+} from "@/lib/store";
+import { Save, Download, Upload } from "lucide-react";
+
+export const Route = createFileRoute("/parametres")({
+  head: () => ({ meta: [{ title: "Paramètres" }] }),
+  component: ParametresPage,
+});
+
+function exporterDonnees() {
+  const payload: Record<string, unknown> = {
+    articles: getArticles(),
+    clients: getClients(),
+    factures: getFactures(),
+    commandes: getCommandes(),
+    livraisons: getLivraisons(),
+    mouvements: getMouvements(),
+    ventes: getVentes(),
+    params: getParams(),
+    projets: getProjets(),
+    fermes: getFermes(),
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `Sauvegarde_CITA_${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function importerDonnees(file: File, onDone: () => void) {
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const data = JSON.parse(String(e.target?.result || "{}")) as Record<string, unknown>;
+      // Compat : accepte clés brutes ("articles") OU anciennes clés localStorage ("fact_articles")
+      const pick = <T,>(k: string): T | undefined =>
+        (data[k] ?? data[`fact_${k}`]) as T | undefined;
+      const setters: Array<[string, (v: unknown) => void]> = [
+        ["articles", (v) => setArticles(v as ReturnType<typeof getArticles>)],
+        ["clients", (v) => setClients(v as ReturnType<typeof getClients>)],
+        ["factures", (v) => setFactures(v as ReturnType<typeof getFactures>)],
+        ["commandes", (v) => setCommandes(v as ReturnType<typeof getCommandes>)],
+        ["livraisons", (v) => setLivraisons(v as ReturnType<typeof getLivraisons>)],
+        ["mouvements", (v) => setMouvements(v as ReturnType<typeof getMouvements>)],
+        ["ventes", (v) => setVentes(v as ReturnType<typeof getVentes>)],
+        ["params", (v) => setParams(v as Parametres)],
+        ["projets", (v) => setProjets(v as ReturnType<typeof getProjets>)],
+        ["fermes", (v) => setFermes(v as ReturnType<typeof getFermes>)],
+      ];
+      let count = 0;
+      for (const [k, set] of setters) {
+        const v = pick(k);
+        if (v !== undefined) { set(v); count++; }
+      }
+      alert(`Sauvegarde restaurée ! ${count} ensemble(s) importé(s). Les données sont synchronisées en ligne.`);
+      onDone();
+    } catch {
+      alert("Fichier invalide. Veuillez choisir un fichier JSON de sauvegarde CITA.");
+    }
+  };
+  reader.readAsText(file);
+}
+
+function ParametresPage() {
+  const [params, setP] = useState<Parametres>(getParams());
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useStoreSync(() => setP(getParams()));
+
+  const saveAll = () => {
+    setParams(params);
+    alert("Paramètres enregistrés.");
+  };
+
+  return (
+    <AppShell>
+      <div className="p-6 max-w-4xl mx-auto">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-6">
+          <div>
+            <h1 className="text-2xl font-bold">Paramètres</h1>
+            <p className="text-sm text-muted-foreground">Informations entreprise et utilisateurs</p>
+          </div>
+          <button onClick={saveAll}
+            className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-md font-semibold hover:opacity-90">
+            <Save size={16} /> Tout enregistrer
+          </button>
+        </div>
+
+        <div className="bg-card border rounded-lg p-5 mb-6 shadow-sm">
+          <h2 className="font-semibold mb-4">Informations de l'entreprise</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {([
+              ["entreprise", "Nom / Raison sociale"],
+              ["metier", "Métier / Activité"],
+              ["adresse", "Adresse"],
+              ["telephone", "Téléphone"],
+              ["email", "Email"],
+              ["devise", "Devise"],
+            ] as const).map(([k, label]) => (
+              <div key={k}>
+                <label className="text-xs text-muted-foreground">{label}</label>
+                <input
+                  className="w-full border rounded-md px-3 py-2 bg-background"
+                  value={(params as any)[k]}
+                  onChange={(e) => setP({ ...params, [k]: e.target.value })}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="bg-card border rounded-lg p-5 shadow-sm">
+          <h2 className="font-semibold mb-2">Comptes utilisateurs</h2>
+          <p className="text-sm text-muted-foreground">
+            La gestion des comptes (création, mot de passe) est désormais assurée par <strong>Firebase Authentication</strong>.
+            Chaque utilisateur connecté possède son propre espace de données privé et sécurisé.
+            Pour ajouter un collaborateur, demandez-lui simplement de cliquer sur « Créer un compte » depuis l'écran de connexion.
+          </p>
+        </div>
+
+        <div className="bg-card border rounded-lg p-5 shadow-sm mt-6">
+          <h2 className="font-semibold mb-4">Sauvegarde &amp; Restauration</h2>
+          <p className="text-sm text-muted-foreground mb-4">
+            Exportez toutes vos données dans un fichier JSON pour les transférer sur un autre appareil ou faire une sauvegarde de sécurité. Importez ensuite ce fichier sur l'autre appareil.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <button
+              onClick={exporterDonnees}
+              className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-md font-semibold hover:opacity-90"
+            >
+              <Download size={16} /> Exporter les données (Sauvegarde)
+            </button>
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              className="flex items-center gap-2 px-4 py-2 border rounded-md font-semibold hover:bg-accent"
+            >
+              <Upload size={16} /> Importer une sauvegarde
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) importerDonnees(file, () => { if (fileInputRef.current) fileInputRef.current.value = ""; });
+              }}
+            />
+          </div>
+        </div>
+      </div>
+    </AppShell>
+  );
+}

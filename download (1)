@@ -1,0 +1,329 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { AppShell } from "@/components/AppShell";
+import { useEffect, useMemo, useState } from "react";
+import {
+  formatFCFA,
+  getArticles,
+  getClients,
+  getCommandes,
+  getFactures,
+  getLivraisons,
+  getProjets,
+  getVentes,
+  getParams,
+  getFermes,
+  type Article,
+  type Facture,
+  type Vente,
+  type Ferme,
+  useStoreSync,
+} from "@/lib/store";
+import {
+  PlusCircle,
+  Receipt,
+  ShoppingCart,
+  Truck,
+  Package,
+  FolderKanban,
+  Users,
+  History,
+  FileText,
+  AlertTriangle,
+  TrendingUp,
+  Wallet,
+  ArrowRight,
+  Sprout,
+  Beef,
+  ListChecks,
+} from "lucide-react";
+import { Logo } from "@/components/Logo";
+
+export const Route = createFileRoute("/")({
+  head: () => ({ meta: [{ title: "Tableau de bord - CITA" }] }),
+  component: DashboardPage,
+});
+
+function DashboardPage() {
+  const [hydrated, setHydrated] = useState(false);
+  const [articles, setArticles] = useState<Article[]>([]);
+  const [factures, setFactures] = useState<Facture[]>([]);
+  const [ventes, setVentes] = useState<Vente[]>([]);
+  const [fermes, setFermes] = useState<Ferme[]>([]);
+  const [stats, setStats] = useState({
+    clients: 0,
+    commandes: 0,
+    livraisons: 0,
+    projets: 0,
+    projetsEnCours: 0,
+  });
+  const [params, setParams] = useState(getParams());
+
+  useStoreSync(() => {
+    setArticles(getArticles());
+    setFactures(getFactures());
+    setVentes(getVentes());
+    setFermes(getFermes());
+    setParams(getParams());
+    const projets = getProjets();
+    setStats({
+      clients: getClients().length,
+      commandes: getCommandes().length,
+      livraisons: getLivraisons().length,
+      projets: projets.length,
+      projetsEnCours: projets.filter((p) => p.statut === "EN_COURS").length,
+    });
+    setHydrated(true);
+  });
+
+  const today = new Date().toISOString().slice(0, 10);
+  const monthKey = today.slice(0, 7);
+
+  const caJour = useMemo(
+    () => ventes.filter((v) => v.date === today).reduce((s, v) => s + v.total, 0),
+    [ventes, today]
+  );
+  const caMois = useMemo(
+    () => ventes.filter((v) => v.date.startsWith(monthKey)).reduce((s, v) => s + v.total, 0),
+    [ventes, monthKey]
+  );
+  const facturesMois = useMemo(
+    () =>
+      factures
+        .filter((f) => f.type === "FACTURE" && f.date.startsWith(monthKey))
+        .reduce((s, f) => s + f.totalTTC, 0),
+    [factures, monthKey]
+  );
+
+  const stockBas = useMemo(
+    () => articles.filter((a) => a.qte <= 5).sort((a, b) => a.qte - b.qte).slice(0, 6),
+    [articles]
+  );
+  const valeurStock = useMemo(
+    () => articles.reduce((s, a) => s + a.qte * a.prix, 0),
+    [articles]
+  );
+
+  const recentDocs = useMemo(() => {
+    const items: { type: string; numero: number; date: string; client: string; montant: number; to: string; id?: string }[] = [];
+    for (const f of factures) {
+      items.push({
+        type: f.type,
+        numero: f.numero,
+        date: f.date,
+        client: f.client.nom,
+        montant: f.totalTTC,
+        to: "/devis",
+        id: f.id,
+      });
+    }
+    for (const v of ventes) {
+      items.push({
+        type: "VENTE",
+        numero: v.numero,
+        date: v.date,
+        client: v.client,
+        montant: v.total,
+        to: "/ventes",
+      });
+    }
+    return items.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 6);
+  }, [factures, ventes]);
+
+  const totalFermes = fermes.length;
+  const totalParcelles = fermes.reduce((s, f) => s + f.parcelles.length, 0);
+  const totalAnimaux = fermes.reduce((s, f) => s + f.animaux.reduce((a, x) => a + x.nombre, 0), 0);
+  const tachesEnAttente = fermes.reduce((s, f) => s + f.taches.filter((t) => !t.fait).length, 0);
+
+  const quickActions = [
+    { to: "/fermes", label: "Mes fermes", icon: Sprout, tone: "bg-emerald-600 text-white" },
+    { to: "/devis", label: "Nouveau devis", icon: PlusCircle, tone: "bg-primary text-primary-foreground" },
+    { to: "/ventes", label: "Nouvelle vente", icon: Receipt, tone: "bg-green-700 text-white" },
+    { to: "/commandes", label: "Commande", icon: ShoppingCart, tone: "bg-emerald-600 text-white" },
+    { to: "/livraisons", label: "Livraison", icon: Truck, tone: "bg-amber-600 text-white" },
+    { to: "/magasin", label: "Magasin", icon: Package, tone: "bg-slate-700 text-white" },
+  ];
+
+  const kpis = [
+    { label: "CA du jour", value: formatFCFA(caJour), icon: TrendingUp, color: "text-emerald-600", bg: "bg-emerald-50" },
+    { label: "CA du mois", value: formatFCFA(caMois), icon: Wallet, color: "text-emerald-600", bg: "bg-emerald-50" },
+    { label: "Facturé (mois)", value: formatFCFA(facturesMois), icon: FileText, color: "text-indigo-600", bg: "bg-indigo-50" },
+    { label: "Valeur stock", value: formatFCFA(valeurStock), icon: Package, color: "text-amber-600", bg: "bg-amber-50" },
+  ];
+
+  const counters = [
+    { label: "Fermes", value: totalFermes, to: "/fermes", icon: Sprout },
+    { label: "Parcelles", value: totalParcelles, to: "/fermes", icon: Sprout },
+    { label: "Animaux", value: totalAnimaux, to: "/fermes", icon: Beef },
+    { label: "Tâches à faire", value: tachesEnAttente, to: "/fermes", icon: ListChecks },
+    { label: "Projets en cours", value: stats.projetsEnCours, to: "/projets", icon: FolderKanban },
+    { label: "Clients", value: stats.clients, to: "/clients", icon: Users },
+  ];
+
+  return (
+    <AppShell>
+      <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
+        {/* Hero */}
+        <div className="rounded-xl bg-gradient-to-br from-primary to-blue-700 text-primary-foreground p-5 sm:p-7 shadow-lg">
+          <div className="flex items-start sm:items-center gap-4 flex-col sm:flex-row sm:justify-between">
+            <div className="flex items-center gap-4 min-w-0">
+              <Logo className="w-14 h-14 rounded-lg bg-white/10 p-1.5 shrink-0" />
+              <div className="min-w-0">
+                <h1 className="text-xl sm:text-2xl font-bold leading-tight truncate">
+                  Bienvenue, {params.entreprise}
+                </h1>
+                <p className="text-sm opacity-90">{params.metier} — Tableau de bord</p>
+              </div>
+            </div>
+            <Link
+              to="/devis"
+              className="inline-flex items-center gap-2 bg-white text-primary px-4 py-2 rounded-md font-semibold hover:bg-white/90 transition w-full sm:w-auto justify-center"
+            >
+              <PlusCircle size={18} /> Nouveau devis
+            </Link>
+          </div>
+        </div>
+
+        {/* Quick actions */}
+        <div>
+          <h2 className="text-sm font-semibold text-muted-foreground mb-2 uppercase tracking-wide">
+            Actions rapides
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {quickActions.map((a) => {
+              const Icon = a.icon;
+              return (
+                <Link
+                  key={a.to}
+                  to={a.to}
+                  className={`${a.tone} rounded-lg p-4 flex flex-col items-center gap-2 hover:opacity-90 active:scale-95 transition shadow-sm`}
+                >
+                  <Icon size={22} />
+                  <span className="text-xs sm:text-sm font-medium text-center">{a.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* KPIs */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {kpis.map((k) => {
+            const Icon = k.icon;
+            return (
+              <div key={k.label} className="bg-card rounded-lg border p-4 shadow-sm">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <span className="text-xs text-muted-foreground">{k.label}</span>
+                  <span className={`p-1.5 rounded-md ${k.bg}`}>
+                    <Icon size={16} className={k.color} />
+                  </span>
+                </div>
+                <div className="mt-2 text-lg sm:text-xl font-bold">
+                  {hydrated ? k.value : "…"}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Counters */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          {counters.map((c) => {
+            const Icon = c.icon;
+            return (
+              <Link
+                key={c.label}
+                to={c.to}
+                className="bg-card rounded-lg border p-3 hover:border-emerald-600 hover:shadow-sm transition flex items-center gap-3"
+              >
+                <span className="p-2 rounded-md bg-muted">
+                  <Icon size={16} />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-lg font-bold leading-tight">{c.value}</div>
+                  <div className="text-xs text-muted-foreground truncate">{c.label}</div>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+
+        {/* Bottom grid: recent + alerts */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Recent docs */}
+          <div className="bg-card rounded-lg border shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-4 border-b">
+              <h3 className="font-semibold flex items-center gap-2">
+                <History size={16} /> Activité récente
+              </h3>
+              <Link to="/historique" className="text-xs text-primary hover:underline flex items-center gap-1">
+                Voir tout <ArrowRight size={12} />
+              </Link>
+            </div>
+            <div className="divide-y">
+              {recentDocs.length === 0 && (
+                <div className="p-6 text-center text-sm text-muted-foreground">
+                  Aucune activité. <Link to="/devis" className="text-primary underline">Créer un devis</Link>
+                </div>
+              )}
+              {recentDocs.map((d, i) => (
+                <Link
+                  key={i}
+                  to={d.to}
+                  search={d.id ? { id: d.id } : undefined}
+                  className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 gap-3 p-3 hover:bg-accent/40 transition"
+                >
+                  <div className="min-w-0 flex items-center gap-3">
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-primary/10 text-primary shrink-0">
+                      {d.type}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium truncate">
+                        N°{d.numero} — {d.client || "—"}
+                      </div>
+                      <div className="text-xs text-muted-foreground">{d.date}</div>
+                    </div>
+                  </div>
+                  <div className="text-sm font-semibold whitespace-nowrap">{formatFCFA(d.montant)}</div>
+                </Link>
+              ))}
+            </div>
+          </div>
+
+          {/* Stock bas */}
+          <div className="bg-card rounded-lg border shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-4 border-b">
+              <h3 className="font-semibold flex items-center gap-2">
+                <AlertTriangle size={16} className="text-amber-600" /> Stock à surveiller
+              </h3>
+              <Link to="/magasin" className="text-xs text-primary hover:underline flex items-center gap-1">
+                Magasin <ArrowRight size={12} />
+              </Link>
+            </div>
+            <div className="divide-y">
+              {stockBas.length === 0 && (
+                <div className="p-6 text-center text-sm text-muted-foreground">
+                  Tous les articles sont approvisionnés.
+                </div>
+              )}
+              {stockBas.map((a) => (
+                <div key={a.ref} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 gap-3 p-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium truncate">{a.designation}</div>
+                    <div className="text-xs text-muted-foreground">Réf. {a.ref}</div>
+                  </div>
+                  <span
+                    className={`text-xs font-bold px-2 py-1 rounded ${
+                      a.qte <= 0 ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"
+                    }`}
+                  >
+                    {a.qte} en stock
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </AppShell>
+  );
+}

@@ -1,0 +1,1309 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { AppShell } from "@/components/AppShell";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Projet,
+  ProjetDevis,
+  StatutProjet,
+  LigneFacture,
+  Article,
+  Facture,
+  Ouvrier,
+  AchatMateriel,
+  TacheProjet,
+  formatFCFA,
+  getProjets,
+  getClients,
+  getArticles,
+  getParams,
+  saveProjet,
+  deleteProjet,
+  nextProjetNum,
+  saveFacture,
+  nextNumero,
+  useStoreSync,
+} from "@/lib/store";
+import { Logo } from "@/components/Logo";
+import {
+  Plus, Trash2, FolderKanban, Clock, Wallet, Receipt, TrendingUp, TrendingDown,
+  Hammer, FileText, Printer, Save, Users, Package, UserPlus, CheckSquare, Square
+} from "lucide-react";
+
+
+export const Route = createFileRoute("/projets")({
+  head: () => ({ meta: [{ title: "Projets - CITA" }] }),
+  component: ProjetsPage,
+});
+
+const STATUTS: { v: StatutProjet; label: string; cls: string }[] = [
+  { v: "EN_COURS", label: "En cours", cls: "bg-emerald-100 text-emerald-700" },
+  { v: "EN_PAUSE", label: "En pause", cls: "bg-emerald-100 text-emerald-800" },
+  { v: "TERMINE", label: "Terminé", cls: "bg-emerald-200 text-emerald-900" },
+  { v: "ANNULE", label: "Annulé", cls: "bg-amber-200 text-emerald-950" },
+];
+
+type TabKey = "resume" | "devis" | "ouvriers" | "temps" | "paiements" | "materiels" | "depenses" | "taches";
+
+/* ============ HELPERS IMPRESSION ============ */
+function safeFilename(s: string) {
+  return (s || "").replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, "_").slice(0, 100) || "document";
+}
+function escapeHtml(s: string) {
+  return (s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+}
+/** Imprime du HTML dans une fenêtre popup avec titre = nom de fichier suggéré (Save as PDF). */
+function printHtml(filename: string, bodyHtml: string) {
+  const w = window.open("", "_blank", "width=900,height=1000");
+  if (!w) { alert("Autorisez les popups pour imprimer."); return; }
+  const safe = safeFilename(filename);
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${safe}</title>
+<style>
+@page { margin: 16mm; }
+* { box-sizing: border-box; }
+body { font-family: ui-sans-serif, system-ui, Arial, sans-serif; color:#0b1b3a; margin:0; padding:16px; }
+h1,h2,h3 { color:#1e3a8a; margin:0 0 6px; }
+.head { display:flex; justify-content:space-between; align-items:flex-start; border-bottom:4px solid #1e40af; padding-bottom:10px; margin-bottom:14px; }
+.badge { font-size:11px; padding:3px 10px; border-radius:9999px; background:#dbeafe; color:#1e3a8a; display:inline-block; margin-top:4px; }
+table { width:100%; border-collapse:collapse; font-size:12px; margin-top:6px; }
+th,td { border:1px solid #c7d2fe; padding:6px 8px; text-align:left; }
+th { background:#1e40af; color:#fff; }
+.kpis { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; margin:12px 0; }
+.card { border:1px solid #c7d2fe; border-radius:6px; padding:12px; background:#eff6ff; }
+.row { display:flex; justify-content:space-between; padding:3px 0; font-size:13px; }
+.row.total { border-top:1px solid #1e40af; margin-top:6px; padding-top:6px; font-weight:700; }
+.muted { color:#475569; font-size:11px; }
+.right { text-align:right; }
+.pos { color:#1d4ed8; font-weight:700; }
+.neg { color:#94a3b8; font-weight:700; }
+.notes { white-space:pre-wrap; border:1px solid #c7d2fe; padding:10px; border-radius:6px; background:#f8fafc; font-size:12px; }
+.bar { background:#1e40af; color:#fff; padding:8px 12px; border-radius:6px; display:flex; justify-content:space-between; font-weight:700; margin-top:8px; }
+.noprint { text-align:center; margin-top:24px; }
+.noprint button { padding:8px 18px; background:#1e40af; color:#fff; border:0; border-radius:4px; cursor:pointer; font-weight:600; }
+@media print { .noprint { display:none; } }
+</style></head><body>${bodyHtml}
+<div class="noprint"><button onclick="window.print()">Imprimer / Enregistrer en PDF</button></div>
+<script>window.addEventListener('load',()=>setTimeout(()=>window.print(),350));</script>
+</body></html>`);
+  w.document.close();
+}
+
+function ficheProjetHtml(p: Projet, totals: ReturnType<typeof calcTotaux>) {
+  const params = getParams();
+  const st = STATUTS.find((s) => s.v === p.statut)!;
+  const devisTotal = totals.budgetMateriels + totals.budgetMainOeuvre;
+  const pct = totals.budgetMainOeuvre ? ((totals.beneficeAgri / totals.budgetMainOeuvre) * 100).toFixed(1) : "0";
+  return `
+  <div class="head">
+    <div>
+      <h1>${escapeHtml(params.entreprise)}</h1>
+      <div class="muted">${escapeHtml(params.metier)} — ${escapeHtml(params.adresse)}</div>
+      <div class="muted">Tél : ${escapeHtml(params.telephone)}</div>
+    </div>
+    <div class="right">
+      <h2>FICHE PROJET</h2>
+      <div><b>N° ${p.numero}</b></div>
+      <div class="muted">${new Date().toLocaleDateString("fr-FR")}</div>
+      <span class="badge">${st.label}</span>
+    </div>
+  </div>
+
+  <h3>${escapeHtml(p.nom || "Projet")}</h3>
+  <table>
+    <tr><th style="width:18%">Client</th><td>${escapeHtml(p.client || "—")}</td><th style="width:18%">Exploitation</th><td>${escapeHtml(p.adresse || "—")}</td></tr>
+    <tr><th>Date début</th><td>${p.dateDebut || "—"}</td><th>Date fin prévue</th><td>${p.dateFin || "—"}</td></tr>
+  </table>
+
+  <div class="kpis">
+    <div class="card">
+      <h3>Bilan Matériels</h3>
+      <div class="row"><span>Budget matériels (devis)</span><b>${formatFCFA(totals.budgetMateriels)}</b></div>
+      <div class="row"><span>Matériels achetés</span><b>${formatFCFA(totals.achats)}</b></div>
+      <div class="row total"><span>${totals.resteMateriels >= 0 ? "Restant" : "Dépassement"}</span><b class="${totals.resteMateriels >= 0 ? "pos" : "neg"}">${formatFCFA(totals.resteMateriels)}</b></div>
+    </div>
+    <div class="card">
+      <h3>Bilan Main d'œuvre</h3>
+      <div class="row"><span>Main d'œuvre (devis)</span><b>${formatFCFA(totals.budgetMainOeuvre)}</b></div>
+      <div class="row"><span>− Paiements ouvriers</span><b>${formatFCFA(totals.paiements)}</b></div>
+      <div class="row"><span>− Dépenses exploitation</span><b>${formatFCFA(totals.depenses)}</b></div>
+      <div class="row total"><span>= Bénéfice agriculteur</span><b class="${totals.beneficeAgri >= 0 ? "pos" : "neg"}">${formatFCFA(totals.beneficeAgri)}</b></div>
+    </div>
+  </div>
+
+  <h3>Récapitulatif</h3>
+  <table>
+    <tr><th>Devis total</th><td>${formatFCFA(devisTotal)}</td><th>Heures travaillées</th><td>${totals.heures} h</td></tr>
+    <tr><th>Ouvriers enregistrés</th><td>${p.ouvriers.length}</td><th>Bénéfice (% main d'œuvre)</th><td>${pct} %</td></tr>
+  </table>
+
+  <div class="bar"><span>BÉNÉFICE AGRICULTEUR</span><span>${formatFCFA(totals.beneficeAgri)}</span></div>
+
+  ${p.notes ? `<h3 style="margin-top:14px;">Notes / Suivi</h3><div class="notes">${escapeHtml(p.notes)}</div>` : ""}
+  `;
+}
+
+function imprimerFicheProjet(p: Projet) {
+  const totals = calcTotaux(p);
+  const filename = `Projet-N${p.numero}_Fiche_${safeFilename(p.nom)}${p.client ? "_" + safeFilename(p.client) : ""}`;
+  printHtml(filename, ficheProjetHtml(p, totals));
+}
+
+function imprimerDevisProjet(p: Projet) {
+  const numProjet = p.numero;
+  const type = p.devis?.type ?? "DEVIS";
+  const numDoc = p.devis?.numero ?? 0;
+  const filename = `Projet-N${numProjet}_${type}-N${numDoc}_${safeFilename(p.client || p.nom)}`;
+  const prev = document.title;
+  document.title = safeFilename(filename);
+  setTimeout(() => {
+    window.print();
+    setTimeout(() => { document.title = prev; }, 800);
+  }, 50);
+}
+
+/* ============ IMPRESSION MATERIELS (achetés / restants) ============ */
+function materielsDocHtml(
+  p: Projet,
+  type: "DEVIS" | "FACTURE",
+  titreSection: string,
+  lignes: { ref: string; designation: string; qte: number; prixUnit: number }[],
+  numero: number,
+) {
+  const params = getParams();
+  const total = lignes.reduce((s, l) => s + l.qte * l.prixUnit, 0);
+  const rows = lignes.length
+    ? lignes.map((l) => `
+      <tr>
+        <td>${escapeHtml(l.ref || "")}</td>
+        <td>${escapeHtml(l.designation || "")}</td>
+        <td class="right">${l.qte}</td>
+        <td class="right">${formatFCFA(l.prixUnit)}</td>
+        <td class="right"><b>${formatFCFA(l.qte * l.prixUnit)}</b></td>
+      </tr>`).join("")
+    : `<tr><td colspan="5" style="text-align:center;color:#64748b;padding:14px">Aucun matériel</td></tr>`;
+
+  return `
+  <div class="head">
+    <div>
+      <h1>${escapeHtml(params.entreprise)}</h1>
+      <div class="muted">${escapeHtml(params.metier)} — ${escapeHtml(params.adresse)}</div>
+      <div class="muted">Tél : ${escapeHtml(params.telephone)}</div>
+    </div>
+    <div class="right">
+      <h2>${type}</h2>
+      <div><b>N° ${numero}</b></div>
+      <div class="muted">${new Date().toLocaleDateString("fr-FR")}</div>
+      <span class="badge">${escapeHtml(titreSection)}</span>
+    </div>
+  </div>
+
+  <h3>${escapeHtml(p.nom || "Projet")} — Projet N°${p.numero}</h3>
+  <table>
+    <tr><th style="width:18%">Client</th><td>${escapeHtml(p.client || "—")}</td><th style="width:18%">Exploitation</th><td>${escapeHtml(p.adresse || "—")}</td></tr>
+  </table>
+
+  <h3 style="margin-top:14px;">${escapeHtml(titreSection)}</h3>
+  <table>
+    <thead>
+      <tr><th>Réf</th><th>Désignation</th><th class="right">Qté</th><th class="right">Prix unit.</th><th class="right">Total</th></tr>
+    </thead>
+    <tbody>${rows}</tbody>
+  </table>
+
+  <div class="bar"><span>TOTAL ${type === "FACTURE" ? "TTC" : ""}</span><span>${formatFCFA(total)}</span></div>
+  `;
+}
+
+function imprimerMaterielsAchetes(p: Projet, type: "DEVIS" | "FACTURE") {
+  const lignes = p.achats.map((a) => ({
+    ref: a.ref, designation: a.designation, qte: a.qte, prixUnit: a.prixUnit,
+  }));
+  const numero = p.devis?.numero ?? p.numero;
+  const filename = `Projet-N${p.numero}_${type}-Materiels-Achetes_${safeFilename(p.client || p.nom)}`;
+  printHtml(filename, materielsDocHtml(p, type, "Matériels achetés", lignes, numero));
+}
+
+function imprimerMaterielsRestants(p: Projet, type: "DEVIS" | "FACTURE") {
+  if (!p.devis) { alert("Aucun devis enregistré pour ce projet."); return; }
+  // somme des qtés achetées par réf (clé = ref|designation lowercased)
+  const achete = new Map<string, number>();
+  for (const a of p.achats) {
+    const k = (a.ref || a.designation || "").toLowerCase().trim();
+    achete.set(k, (achete.get(k) ?? 0) + a.qte);
+  }
+  const lignes = p.devis.lignes
+    .filter((l) => l.designation && l.qte > 0)
+    .map((l) => {
+      const k = (l.ref || l.designation || "").toLowerCase().trim();
+      const restant = Math.max(0, (l.qte || 0) - (achete.get(k) ?? 0));
+      const prixNet = (l.prix || 0) * (1 - (l.remise || 0));
+      return { ref: l.ref, designation: l.designation, qte: restant, prixUnit: prixNet };
+    })
+    .filter((l) => l.qte > 0);
+  const numero = p.devis.numero;
+  const filename = `Projet-N${p.numero}_${type}-Materiels-Restants_${safeFilename(p.client || p.nom)}`;
+  printHtml(filename, materielsDocHtml(p, type, "Matériels restants à acheter", lignes, numero));
+}
+
+function emptyProjet(): Projet {
+  return {
+    id: crypto.randomUUID(),
+    numero: 1,
+    nom: "",
+    client: "",
+    adresse: "",
+    dateDebut: new Date().toISOString().slice(0, 10),
+    dateFin: "",
+    statut: "EN_COURS",
+    devisMontant: 0,
+    mainOeuvreEstimee: 0,
+    notes: "",
+    ouvriers: [],
+    temps: [],
+    paiements: [],
+    depenses: [],
+    achats: [],
+    taches: [],
+  };
+
+}
+
+/** Migration douce des anciens projets sauvegardés. */
+function hydrate(p: Projet): Projet {
+  return {
+    ...p,
+    ouvriers: p.ouvriers ?? [],
+    temps: (p.temps ?? []).map((t) => ({ ...t, ouvrierId: t.ouvrierId ?? "" })),
+    paiements: (p.paiements ?? []).map((x) => ({ ...x, ouvrierId: x.ouvrierId ?? "" })),
+    depenses: p.depenses ?? [],
+    achats: p.achats ?? [],
+    taches: p.taches ?? [],
+  };
+}
+
+
+function ProjetsPage() {
+  const [projets, setProjets] = useState<Projet[]>([]);
+  const [clients, setClients] = useState<{ nom: string }[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [tab, setTab] = useState<TabKey>("resume");
+
+  const refresh = () => {
+    setProjets(getProjets().map(hydrate));
+    setClients(getClients());
+  };
+  useStoreSync(refresh);
+
+  const selected = projets.find((p) => p.id === selectedId) || null;
+
+  const newProjet = () => {
+    const p = emptyProjet();
+    p.numero = nextProjetNum();
+    p.nom = "Nouvelle exploitation";
+    saveProjet(p);
+    refresh();
+    setSelectedId(p.id);
+  };
+
+  const update = (patch: Partial<Projet>) => {
+    if (!selected) return;
+    const np = { ...selected, ...patch };
+    saveProjet(np);
+    refresh();
+  };
+
+  const remove = (id: string) => {
+    if (!confirm("Supprimer ce projet ?")) return;
+    deleteProjet(id);
+    if (selectedId === id) setSelectedId(null);
+    refresh();
+  };
+
+  return (
+    <AppShell>
+      <div className="p-6 max-w-7xl mx-auto">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-6">
+          <div>
+            <h1 className="text-2xl font-bold flex items-center gap-2">
+              <FolderKanban /> Espace Projets
+            </h1>
+            <p className="text-sm text-muted-foreground">
+              Exploitations : devis, ouvriers, temps, paiements, matériels et bénéfice de l'agriculteur.
+            </p>
+          </div>
+          <button
+            onClick={newProjet}
+            className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-md font-semibold hover:opacity-90"
+          >
+            <Plus size={16} /> Nouveau projet
+          </button>
+        </div>
+
+        <div className="grid grid-cols-12 gap-6">
+          <div className="col-span-4 bg-card border rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b font-semibold bg-muted/40 text-sm">
+              Projets ({projets.length})
+            </div>
+            <div className="max-h-[70vh] overflow-auto divide-y">
+              {projets.length === 0 && (
+                <div className="p-6 text-center text-sm text-muted-foreground">
+                  Aucun projet. Cliquez sur "Nouveau projet".
+                </div>
+              )}
+              {projets.map((p) => {
+                const t = calcTotaux(p);
+                const st = STATUTS.find((s) => s.v === p.statut)!;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => setSelectedId(p.id)}
+                    className={`w-full text-left p-3 hover:bg-accent transition ${
+                      selectedId === p.id ? "bg-accent" : ""
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold truncate">#{p.numero} — {p.nom || "Sans nom"}</div>
+                        <div className="text-xs text-muted-foreground truncate">
+                          {p.client || "—"} · {p.dateDebut}
+                        </div>
+                      </div>
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full ${st.cls}`}>{st.label}</span>
+                    </div>
+                    <div className="mt-2 flex flex-col sm:flex-row sm:justify-between gap-3 text-xs">
+                      <span className="text-muted-foreground">Devis : {formatFCFA(p.devisMontant)}</span>
+                      <span className={t.beneficeAgri >= 0 ? "text-emerald-700 font-semibold" : "text-amber-600 font-semibold"}>
+                        Bénéf. {formatFCFA(t.beneficeAgri)}
+                      </span>
+                    </div>
+                    {t.tachesTotal > 0 && (
+                      <div className="mt-2">
+                        <div className="flex flex-col sm:flex-row sm:justify-between gap-3 text-[10px] text-muted-foreground mb-0.5">
+                          <span>Avancement</span>
+                          <span>{t.tachesFaites}/{t.tachesTotal} · {t.avancement}%</span>
+                        </div>
+                        <div className="h-1.5 bg-muted rounded-full overflow-hidden">
+                          <div className="h-full bg-emerald-600 transition-all" style={{ width: `${t.avancement}%` }} />
+                        </div>
+                      </div>
+                    )}
+
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="col-span-8">
+            {!selected && (
+              <div className="bg-card border rounded-lg p-12 text-center text-muted-foreground">
+                Sélectionnez un projet ou créez-en un nouveau.
+              </div>
+            )}
+            {selected && (
+              <ProjetDetail
+                projet={selected}
+                clients={clients}
+                tab={tab}
+                setTab={setTab}
+                update={update}
+                onDelete={() => remove(selected.id)}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+    </AppShell>
+  );
+}
+
+function calcTotaux(p: Projet) {
+  const heures = p.temps.reduce((s, t) => s + t.heures, 0);
+  const paiements = p.paiements.reduce((s, x) => s + x.montant, 0);
+  const depenses = p.depenses.reduce((s, d) => s + d.montant, 0);
+  const achats = p.achats.reduce((s, a) => s + a.prixUnit * a.qte, 0);
+  const budgetMateriels = p.devis
+    ? p.devis.lignes.reduce((s, l) => s + (l.prix || 0) * (l.qte || 0) * (1 - (l.remise || 0)), 0)
+    : Math.max(0, (p.devisMontant || 0) - (p.mainOeuvreEstimee ?? 0));
+  const budgetMainOeuvre = p.devis?.mainOeuvre ?? p.mainOeuvreEstimee ?? 0;
+  const resteMateriels = budgetMateriels - achats;
+  const beneficeAgri = budgetMainOeuvre - paiements - depenses;
+  const taches = p.taches ?? [];
+  const tachesFaites = taches.filter((t) => t.fait).length;
+  const avancement = taches.length ? Math.round((tachesFaites / taches.length) * 100) : 0;
+  return { heures, paiements, depenses, achats, budgetMateriels, budgetMainOeuvre, resteMateriels, beneficeAgri, avancement, tachesFaites, tachesTotal: taches.length };
+}
+
+
+function ProjetDetail({
+  projet, clients, tab, setTab, update, onDelete,
+}: {
+  projet: Projet;
+  clients: { nom: string }[];
+  tab: TabKey;
+  setTab: (t: TabKey) => void;
+  update: (p: Partial<Projet>) => void;
+  onDelete: () => void;
+}) {
+  const totals = useMemo(() => calcTotaux(projet), [projet]);
+
+  return (
+    <div className="bg-card border rounded-lg">
+      <div className="p-5 border-b">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 gap-4 mb-4">
+          <div className="flex-1 space-y-2">
+            <input
+              className="w-full text-xl font-bold bg-transparent border-b py-1"
+              value={projet.nom}
+              onChange={(e) => update({ nom: e.target.value })}
+              placeholder="Nom du projet"
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              <label className="block">
+                <span className="text-xs text-muted-foreground">Client</span>
+                <input
+                  list="clients-list-p"
+                  className="w-full border rounded px-2 py-1 bg-background"
+                  value={projet.client}
+                  onChange={(e) => update({ client: e.target.value })}
+                />
+                <datalist id="clients-list-p">
+                  {clients.map((c) => <option key={c.nom} value={c.nom} />)}
+                </datalist>
+              </label>
+              <label className="block">
+                <span className="text-xs text-muted-foreground">Adresse / Exploitation</span>
+                <input
+                  className="w-full border rounded px-2 py-1 bg-background"
+                  value={projet.adresse}
+                  onChange={(e) => update({ adresse: e.target.value })}
+                />
+              </label>
+              <label className="block">
+                <span className="text-xs text-muted-foreground">Date début</span>
+                <input type="date" className="w-full border rounded px-2 py-1 bg-background"
+                  value={projet.dateDebut}
+                  onChange={(e) => update({ dateDebut: e.target.value })} />
+              </label>
+              <label className="block">
+                <span className="text-xs text-muted-foreground">Date fin (prévue)</span>
+                <input type="date" className="w-full border rounded px-2 py-1 bg-background"
+                  value={projet.dateFin}
+                  onChange={(e) => update({ dateFin: e.target.value })} />
+              </label>
+              <label className="block">
+                <span className="text-xs text-muted-foreground">Main d'œuvre estimée (FCFA) — si pas de devis</span>
+                <input type="number" className="w-full border rounded px-2 py-1 bg-background"
+                  value={projet.mainOeuvreEstimee || ""}
+                  onChange={(e) => update({ mainOeuvreEstimee: Number(e.target.value) })} />
+              </label>
+              <label className="block">
+                <span className="text-xs text-muted-foreground">Statut</span>
+                <select className="w-full border rounded px-2 py-1 bg-background"
+                  value={projet.statut}
+                  onChange={(e) => update({ statut: e.target.value as StatutProjet })}>
+                  {STATUTS.map((s) => <option key={s.v} value={s.v}>{s.label}</option>)}
+                </select>
+              </label>
+            </div>
+          </div>
+          <div className="flex flex-col gap-2">
+            <button
+              onClick={() => imprimerFicheProjet(projet)}
+              title="Imprimer / Enregistrer la fiche du projet en PDF"
+              className="flex items-center gap-1 text-xs px-2 py-1.5 border border-emerald-300 text-emerald-700 rounded hover:bg-emerald-50"
+            >
+              <Printer size={14} /> Fiche PDF
+            </button>
+            <button onClick={onDelete} title="Supprimer le projet" className="text-emerald-600 hover:bg-emerald-50 p-2 rounded self-end">
+              <Trash2 size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* KPIs : 2 budgets séparés */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
+          <div className="border rounded-md p-3 bg-emerald-50/40">
+            <div className="text-xs font-semibold text-emerald-800 flex items-center gap-1 mb-2">
+              <Package size={14}/> Budget Matériels (du devis)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+              <Mini label="Budget" value={formatFCFA(totals.budgetMateriels)} />
+              <Mini label="Achetés" value={formatFCFA(totals.achats)} />
+              <Mini label="Restant" value={formatFCFA(totals.resteMateriels)}
+                color={totals.resteMateriels >= 0 ? "text-emerald-700" : "text-amber-600"} />
+            </div>
+          </div>
+          <div className="border rounded-md p-3 bg-emerald-50/40">
+            <div className="text-xs font-semibold text-emerald-800 flex items-center gap-1 mb-2">
+              <Hammer size={14}/> Main d'œuvre agricole
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+              <Mini label="Budget" value={formatFCFA(totals.budgetMainOeuvre)} />
+              <Mini label="Paiements" value={formatFCFA(totals.paiements)} />
+              <Mini label="Dépenses" value={formatFCFA(totals.depenses)} />
+              <Mini label="Bénéfice agriculteur"
+                value={formatFCFA(totals.beneficeAgri)}
+                color={totals.beneficeAgri >= 0 ? "text-emerald-700 font-bold" : "text-amber-600 font-bold"} />
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 mt-3 text-xs">
+          <Kpi label="Heures totales" value={`${totals.heures} h`} icon={<Clock size={14}/>}/>
+          <Kpi label="Ouvriers enregistrés" value={`${projet.ouvriers.length}`} icon={<Users size={14}/>}/>
+          <Kpi label={`Bénéfice (${totals.budgetMainOeuvre ? ((totals.beneficeAgri/totals.budgetMainOeuvre)*100).toFixed(1) : 0}% main d'œuvre)`}
+            value={formatFCFA(totals.beneficeAgri)}
+            icon={totals.beneficeAgri >= 0 ? <TrendingUp size={14}/> : <TrendingDown size={14}/>}/>
+        </div>
+      </div>
+
+      <div className="border-b flex flex-wrap gap-1 px-2 pt-2 bg-gradient-to-b from-muted/40 to-transparent">
+        {(([
+          { v: "resume",    label: "Résumé",                                                                       cls: "from-emerald-500 to-emerald-700", ring: "ring-emerald-400/40", text: "text-emerald-700", soft: "bg-emerald-50" },
+          { v: "devis",     label: projet.devis ? `${projet.devis.type} N°${projet.devis.numero}` : "Devis / Facture", cls: "from-amber-500 to-amber-600",    ring: "ring-amber-400/40",   text: "text-amber-700",    soft: "bg-amber-50" },
+          { v: "ouvriers",  label: `Ouvriers (${projet.ouvriers.length})`,                                          cls: "from-sky-500 to-sky-700",         ring: "ring-sky-400/40",     text: "text-sky-700",      soft: "bg-sky-50" },
+          { v: "temps",     label: `Temps (${projet.temps.length})`,                                                cls: "from-violet-500 to-violet-700",   ring: "ring-violet-400/40",  text: "text-violet-700",   soft: "bg-violet-50" },
+          { v: "paiements", label: `Paiements (${projet.paiements.length})`,                                        cls: "from-rose-500 to-rose-700",       ring: "ring-rose-400/40",    text: "text-rose-700",     soft: "bg-rose-50" },
+          { v: "materiels", label: `Matériels achetés (${projet.achats.length})`,                                   cls: "from-orange-500 to-orange-700",   ring: "ring-orange-400/40",  text: "text-orange-700",   soft: "bg-orange-50" },
+          { v: "depenses",  label: `Dépenses (${projet.depenses.length})`,                                          cls: "from-red-500 to-red-700",         ring: "ring-red-400/40",     text: "text-red-700",      soft: "bg-red-50" },
+          { v: "taches",    label: `Tâches (${(projet.taches ?? []).filter(t=>t.fait).length}/${(projet.taches ?? []).length})`, cls: "from-teal-500 to-teal-700", ring: "ring-teal-400/40", text: "text-teal-700",     soft: "bg-teal-50" },
+        ]) as { v: TabKey; label: string; cls: string; ring: string; text: string; soft: string }[]).map((t) => {
+          const active = tab === t.v;
+          return (
+            <button
+              key={t.v}
+              onClick={() => setTab(t.v)}
+              className={`relative px-3 py-2 text-sm font-semibold rounded-t-md transition-all ${
+                active
+                  ? `bg-gradient-to-b ${t.cls} text-white shadow-md ring-2 ${t.ring}`
+                  : `${t.soft} ${t.text} hover:-translate-y-0.5`
+              }`}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="p-5">
+        {tab === "resume" && <ResumeTab projet={projet} update={update} totals={totals} />}
+        {tab === "devis" && <DevisTab projet={projet} update={update} />}
+        {tab === "ouvriers" && <OuvriersTab projet={projet} update={update} />}
+        {tab === "temps" && <TempsTab projet={projet} update={update} />}
+        {tab === "paiements" && <PaiementsTab projet={projet} update={update} />}
+        {tab === "materiels" && <MaterielsTab projet={projet} update={update} totals={totals} />}
+        {tab === "depenses" && <DepensesTab projet={projet} update={update} />}
+        {tab === "taches" && <TachesTab projet={projet} update={update} />}
+
+      </div>
+    </div>
+  );
+}
+
+function Kpi({ label, value, icon }: { label: string; value: string; icon: React.ReactNode }) {
+  return (
+    <div className="bg-muted/40 rounded-md p-2">
+      <div className="flex items-center gap-1 text-xs text-emerald-700">{icon}{label}</div>
+      <div className="font-bold text-sm mt-1">{value}</div>
+    </div>
+  );
+}
+
+function Mini({ label, value, color }: { label: string; value: string; color?: string }) {
+  return (
+    <div>
+      <div className="text-muted-foreground">{label}</div>
+      <div className={`font-semibold ${color ?? ""}`}>{value}</div>
+    </div>
+  );
+}
+
+/* ============ RESUME ============ */
+function ResumeTab({ projet, update, totals }:
+  { projet: Projet; update: (p: Partial<Projet>) => void; totals: ReturnType<typeof calcTotaux> }) {
+
+  // ouvriers présents par jour
+  const presenceParJour = useMemo(() => {
+    const map = new Map<string, { ouvriers: Set<string>; heures: number }>();
+    projet.temps.forEach((t) => {
+      const e = map.get(t.date) ?? { ouvriers: new Set(), heures: 0 };
+      e.ouvriers.add(t.ouvrier || t.ouvrierId);
+      e.heures += t.heures;
+      map.set(t.date, e);
+    });
+    return Array.from(map.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([date, v]) => ({ date, nb: v.ouvriers.size, heures: v.heures, noms: Array.from(v.ouvriers).join(", ") }));
+  }, [projet.temps]);
+
+  // paiements cumulés par ouvrier
+  const parOuvrier = useMemo(() => {
+    const map = new Map<string, { heures: number; paye: number }>();
+    projet.ouvriers.forEach((o) => map.set(o.id, { heures: 0, paye: 0 }));
+    projet.temps.forEach((t) => {
+      const k = t.ouvrierId || t.ouvrier;
+      const e = map.get(k) ?? { heures: 0, paye: 0 };
+      e.heures += t.heures; map.set(k, e);
+    });
+    projet.paiements.forEach((p) => {
+      const k = p.ouvrierId || p.ouvrier;
+      const e = map.get(k) ?? { heures: 0, paye: 0 };
+      e.paye += p.montant; map.set(k, e);
+    });
+    return Array.from(map.entries()).map(([k, v]) => {
+      const o = projet.ouvriers.find((x) => x.id === k);
+      return { nom: o ? `${o.prenom} ${o.nom}`.trim() : k, role: o?.role ?? "", ...v };
+    });
+  }, [projet]);
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <label className="text-xs text-muted-foreground">Notes / Suivi</label>
+        <textarea
+          className="w-full border rounded p-2 bg-background min-h-[120px]"
+          value={projet.notes}
+          onChange={(e) => update({ notes: e.target.value })}
+          placeholder="Observations, étapes du exploitation, remarques…"
+        />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="border rounded-md p-3">
+          <div className="font-semibold text-sm mb-2 flex items-center gap-1 text-emerald-800">
+            <Package size={14}/> Bilan Matériels
+          </div>
+          <div className="text-sm space-y-1">
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-3"><span>Budget matériels (devis)</span><b>{formatFCFA(totals.budgetMateriels)}</b></div>
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-3"><span>Matériels achetés</span><b>{formatFCFA(totals.achats)}</b></div>
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-3 border-t pt-1">
+              <span>{totals.resteMateriels >= 0 ? "Restant / surplus" : "Dépassement"}</span>
+              <b className={totals.resteMateriels >= 0 ? "text-emerald-700" : "text-amber-600"}>
+                {formatFCFA(totals.resteMateriels)}
+              </b>
+            </div>
+          </div>
+        </div>
+        <div className="border rounded-md p-3">
+          <div className="font-semibold text-sm mb-2 flex items-center gap-1 text-emerald-800">
+            <Hammer size={14}/> Bilan Main d'œuvre (Bénéfice agriculteur)
+          </div>
+          <div className="text-sm space-y-1">
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-3"><span>Main d'œuvre (devis)</span><b>{formatFCFA(totals.budgetMainOeuvre)}</b></div>
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-3"><span>− Paiements ouvriers</span><b>{formatFCFA(totals.paiements)}</b></div>
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-3"><span>− Dépenses exploitation</span><b>{formatFCFA(totals.depenses)}</b></div>
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-3 border-t pt-1">
+              <span className="font-semibold">= Bénéfice agriculteur</span>
+              <b className={totals.beneficeAgri >= 0 ? "text-emerald-700" : "text-amber-600"}>
+                {formatFCFA(totals.beneficeAgri)}
+              </b>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div className="font-semibold text-sm mb-2 flex items-center gap-1"><Users size={14}/> Présence par jour</div>
+        <table className="w-full text-sm border">
+          <thead className="bg-muted/40">
+            <tr><th className="text-left p-2">Date</th><th className="text-center p-2">Nb ouvriers</th><th className="text-left p-2">Ouvriers</th><th className="text-right p-2">Heures</th></tr>
+          </thead>
+          <tbody>
+            {presenceParJour.map((d) => (
+              <tr key={d.date} className="border-t"><td className="p-2">{d.date}</td><td className="p-2 text-center font-semibold">{d.nb}</td><td className="p-2 text-xs">{d.noms}</td><td className="p-2 text-right">{d.heures} h</td></tr>
+            ))}
+            {presenceParJour.length === 0 && <tr><td colSpan={4} className="text-center p-4 text-muted-foreground">Aucune présence enregistrée</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      <div>
+        <div className="font-semibold text-sm mb-2 flex items-center gap-1"><Hammer size={14}/> Récap par ouvrier</div>
+        <table className="w-full text-sm border">
+          <thead className="bg-muted/40">
+            <tr><th className="text-left p-2">Ouvrier</th><th className="text-left p-2">Rôle</th><th className="text-right p-2">Heures</th><th className="text-right p-2">Payé</th></tr>
+          </thead>
+          <tbody>
+            {parOuvrier.map((o, i) => (
+              <tr key={i} className="border-t"><td className="p-2 font-medium">{o.nom}</td><td className="p-2 text-xs">{o.role}</td><td className="p-2 text-right">{o.heures} h</td><td className="p-2 text-right font-semibold">{formatFCFA(o.paye)}</td></tr>
+            ))}
+            {parOuvrier.length === 0 && <tr><td colSpan={4} className="text-center p-4 text-muted-foreground">Aucun ouvrier</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/* ============ OUVRIERS ============ */
+function OuvriersTab({ projet, update }: { projet: Projet; update: (p: Partial<Projet>) => void }) {
+  const [f, setF] = useState<Omit<Ouvrier, "id">>({ nom: "", prenom: "", role: "Manœuvre", tauxHoraire: 0, telephone: "" });
+  const add = () => {
+    if (!f.nom && !f.prenom) return alert("Nom ou prénom requis");
+    update({ ouvriers: [...projet.ouvriers, { id: crypto.randomUUID(), ...f }] });
+    setF({ nom: "", prenom: "", role: "Manœuvre", tauxHoraire: 0, telephone: "" });
+  };
+  const del = (id: string) => {
+    if (!confirm("Supprimer cet ouvrier ?")) return;
+    update({ ouvriers: projet.ouvriers.filter((o) => o.id !== id) });
+  };
+  const edit = (id: string, patch: Partial<Ouvrier>) =>
+    update({ ouvriers: projet.ouvriers.map((o) => o.id === id ? { ...o, ...patch } : o) });
+
+  return (
+    <div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 mb-3">
+        <input placeholder="Prénom" className="border rounded px-2 py-1 bg-background" value={f.prenom} onChange={(e) => setF({ ...f, prenom: e.target.value })} />
+        <input placeholder="Nom" className="border rounded px-2 py-1 bg-background" value={f.nom} onChange={(e) => setF({ ...f, nom: e.target.value })} />
+        <select className="border rounded px-2 py-1 bg-background" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>
+          {["Agriculteur", "Ouvrier agricole", "Chef d'exploitation", "Apprenti", "Saisonnier", "Autre"].map((r) => <option key={r}>{r}</option>)}
+        </select>
+        <input type="number" placeholder="Taux / jour" className="border rounded px-2 py-1 bg-background" value={f.tauxHoraire || ""} onChange={(e) => setF({ ...f, tauxHoraire: Number(e.target.value) })} />
+        <input placeholder="Téléphone" className="border rounded px-2 py-1 bg-background" value={f.telephone} onChange={(e) => setF({ ...f, telephone: e.target.value })} />
+        <button onClick={add} className="bg-primary text-primary-foreground rounded px-3 py-1 font-semibold flex items-center justify-center gap-1"><UserPlus size={14}/> Ajouter</button>
+      </div>
+      <table className="w-full text-sm">
+        <thead className="bg-muted/40"><tr><th className="text-left p-2">Prénom</th><th className="text-left p-2">Nom</th><th className="text-left p-2">Rôle</th><th className="text-right p-2">Taux/jour</th><th className="text-left p-2">Téléphone</th><th></th></tr></thead>
+        <tbody>
+          {projet.ouvriers.map((o) => (
+            <tr key={o.id} className="border-b">
+              <td className="p-1"><input className="w-full bg-transparent px-1" value={o.prenom} onChange={(e) => edit(o.id, { prenom: e.target.value })} /></td>
+              <td className="p-1"><input className="w-full bg-transparent px-1" value={o.nom} onChange={(e) => edit(o.id, { nom: e.target.value })} /></td>
+              <td className="p-1"><input className="w-full bg-transparent px-1" value={o.role} onChange={(e) => edit(o.id, { role: e.target.value })} /></td>
+              <td className="p-1"><input type="number" className="w-full bg-transparent px-1 text-right" value={o.tauxHoraire || ""} onChange={(e) => edit(o.id, { tauxHoraire: Number(e.target.value) })} /></td>
+              <td className="p-1"><input className="w-full bg-transparent px-1" value={o.telephone} onChange={(e) => edit(o.id, { telephone: e.target.value })} /></td>
+              <td className="p-2 text-right"><button onClick={() => del(o.id)} className="text-emerald-600"><Trash2 size={14}/></button></td>
+            </tr>
+          ))}
+          {projet.ouvriers.length === 0 && <tr><td colSpan={6} className="text-center p-4 text-muted-foreground">Aucun ouvrier enregistré</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/* ============ TEMPS ============ */
+function TempsTab({ projet, update }: { projet: Projet; update: (p: Partial<Projet>) => void }) {
+  const [f, setF] = useState({ date: new Date().toISOString().slice(0, 10), ouvrierId: "", heures: 0, description: "" });
+
+  const add = () => {
+    const o = projet.ouvriers.find((x) => x.id === f.ouvrierId);
+    if (!o) return alert("Sélectionnez un ouvrier (ajoutez-le dans l'onglet Ouvriers)");
+    if (f.heures <= 0) return alert("Heures requises");
+    const nom = `${o.prenom} ${o.nom}`.trim();
+    update({ temps: [{ id: crypto.randomUUID(), ouvrier: nom, ...f }, ...projet.temps] });
+    setF({ ...f, heures: 0, description: "" });
+  };
+  const del = (id: string) => update({ temps: projet.temps.filter((t) => t.id !== id) });
+
+  return (
+    <div>
+      {projet.ouvriers.length === 0 && (
+        <div className="mb-3 text-sm bg-emerald-50 border border-emerald-200 text-emerald-800 p-2 rounded">
+          Ajoutez d'abord des ouvriers dans l'onglet <b>Ouvriers</b>.
+        </div>
+      )}
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 mb-3">
+        <input type="date" className="border rounded px-2 py-1 bg-background" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
+        <select className="border rounded px-2 py-1 bg-background" value={f.ouvrierId} onChange={(e) => setF({ ...f, ouvrierId: e.target.value })}>
+          <option value="">— Ouvrier —</option>
+          {projet.ouvriers.map((o) => <option key={o.id} value={o.id}>{o.prenom} {o.nom} ({o.role})</option>)}
+        </select>
+        <input type="number" placeholder="Heures" className="border rounded px-2 py-1 bg-background" value={f.heures || ""} onChange={(e) => setF({ ...f, heures: Number(e.target.value) })} />
+        <input placeholder="Tâche / description" className="border rounded px-2 py-1 bg-background" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
+        <button onClick={add} className="bg-primary text-primary-foreground rounded px-3 py-1 font-semibold flex items-center justify-center gap-1"><Plus size={14}/> Pointer</button>
+      </div>
+      <table className="w-full text-sm">
+        <thead className="bg-muted/40"><tr><th className="text-left p-2">Date</th><th className="text-left p-2">Ouvrier</th><th className="text-right p-2">Heures</th><th className="text-left p-2">Description</th><th></th></tr></thead>
+        <tbody>
+          {projet.temps.map((t) => (
+            <tr key={t.id} className="border-b"><td className="p-2">{t.date}</td><td className="p-2 font-medium">{t.ouvrier}</td><td className="p-2 text-right">{t.heures}</td><td className="p-2">{t.description}</td><td className="p-2 text-right"><button onClick={() => del(t.id)} className="text-emerald-600"><Trash2 size={14}/></button></td></tr>
+          ))}
+          {projet.temps.length === 0 && <tr><td colSpan={5} className="text-center p-4 text-muted-foreground">Aucun pointage</td></tr>}
+        </tbody>
+        <tfoot><tr className="bg-muted/30"><td colSpan={2} className="p-2 font-bold">Total heures</td><td className="p-2 text-right font-bold">{projet.temps.reduce((s,t)=>s+t.heures,0)} h</td><td colSpan={2}></td></tr></tfoot>
+      </table>
+    </div>
+  );
+}
+
+/* ============ PAIEMENTS ============ */
+function PaiementsTab({ projet, update }: { projet: Projet; update: (p: Partial<Projet>) => void }) {
+  const [f, setF] = useState({ date: new Date().toISOString().slice(0, 10), ouvrierId: "", montant: 0, motif: "" });
+
+  const add = () => {
+    const o = projet.ouvriers.find((x) => x.id === f.ouvrierId);
+    if (!o) return alert("Sélectionnez un ouvrier");
+    if (f.montant <= 0) return alert("Montant requis");
+    const nom = `${o.prenom} ${o.nom}`.trim();
+    update({ paiements: [{ id: crypto.randomUUID(), ouvrier: nom, ...f }, ...projet.paiements] });
+    setF({ ...f, montant: 0, motif: "" });
+  };
+  const del = (id: string) => update({ paiements: projet.paiements.filter((p) => p.id !== id) });
+
+  // Récap par ouvrier
+  const recap = useMemo(() => {
+    return projet.ouvriers.map((o) => {
+      const nom = `${o.prenom} ${o.nom}`.trim();
+      const heures = projet.temps.filter((t) => t.ouvrierId === o.id).reduce((s, t) => s + t.heures, 0);
+      const paye = projet.paiements.filter((p) => p.ouvrierId === o.id).reduce((s, p) => s + p.montant, 0);
+      const du = heures * (o.tauxHoraire || 0);
+      return { id: o.id, nom, role: o.role, heures, taux: o.tauxHoraire, du, paye, solde: du - paye };
+    });
+  }, [projet]);
+
+  return (
+    <div className="space-y-5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2">
+        <input type="date" className="border rounded px-2 py-1 bg-background" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
+        <select className="border rounded px-2 py-1 bg-background" value={f.ouvrierId} onChange={(e) => setF({ ...f, ouvrierId: e.target.value })}>
+          <option value="">— Ouvrier —</option>
+          {projet.ouvriers.map((o) => <option key={o.id} value={o.id}>{o.prenom} {o.nom}</option>)}
+        </select>
+        <input type="number" placeholder="Montant FCFA" className="border rounded px-2 py-1 bg-background" value={f.montant || ""} onChange={(e) => setF({ ...f, montant: Number(e.target.value) })} />
+        <input placeholder="Motif (avance, solde…)" className="border rounded px-2 py-1 bg-background" value={f.motif} onChange={(e) => setF({ ...f, motif: e.target.value })} />
+        <button onClick={add} className="bg-primary text-primary-foreground rounded px-3 py-1 font-semibold flex items-center justify-center gap-1"><Plus size={14}/> Payer</button>
+      </div>
+
+      <div>
+        <div className="font-semibold text-sm mb-2">Récapitulatif par ouvrier</div>
+        <table className="w-full text-sm border">
+          <thead className="bg-muted/40"><tr><th className="text-left p-2">Ouvrier</th><th className="text-right p-2">Heures</th><th className="text-right p-2">Taux/jour</th><th className="text-right p-2">Dû</th><th className="text-right p-2">Payé</th><th className="text-right p-2">Solde</th></tr></thead>
+          <tbody>
+            {recap.map((r) => (
+              <tr key={r.id} className="border-t">
+                <td className="p-2 font-medium">{r.nom} <span className="text-xs text-muted-foreground">({r.role})</span></td>
+                <td className="p-2 text-right">{r.heures} h</td>
+                <td className="p-2 text-right">{formatFCFA(r.taux)}</td>
+                <td className="p-2 text-right">{formatFCFA(r.du)}</td>
+                <td className="p-2 text-right">{formatFCFA(r.paye)}</td>
+                <td className={`p-2 text-right font-semibold ${r.solde > 0 ? "text-emerald-700" : "text-amber-600"}`}>{formatFCFA(r.solde)}</td>
+              </tr>
+            ))}
+            {recap.length === 0 && <tr><td colSpan={6} className="text-center p-4 text-muted-foreground">Aucun ouvrier</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      <div>
+        <div className="font-semibold text-sm mb-2">Historique des paiements</div>
+        <table className="w-full text-sm">
+          <thead className="bg-muted/40"><tr><th className="text-left p-2">Date</th><th className="text-left p-2">Ouvrier</th><th className="text-right p-2">Montant</th><th className="text-left p-2">Motif</th><th></th></tr></thead>
+          <tbody>
+            {projet.paiements.map((p) => (
+              <tr key={p.id} className="border-b"><td className="p-2">{p.date}</td><td className="p-2">{p.ouvrier}</td><td className="p-2 text-right font-semibold">{formatFCFA(p.montant)}</td><td className="p-2">{p.motif}</td><td className="p-2 text-right"><button onClick={() => del(p.id)} className="text-emerald-600"><Trash2 size={14}/></button></td></tr>
+            ))}
+            {projet.paiements.length === 0 && <tr><td colSpan={5} className="text-center p-4 text-muted-foreground">Aucun paiement</td></tr>}
+          </tbody>
+          <tfoot><tr className="bg-muted/30"><td colSpan={2} className="p-2 font-bold">Total payé</td><td className="p-2 text-right font-bold">{formatFCFA(projet.paiements.reduce((s,p)=>s+p.montant,0))}</td><td colSpan={2}></td></tr></tfoot>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/* ============ MATERIELS ACHETES ============ */
+function MaterielsTab({ projet, update, totals }:
+  { projet: Projet; update: (p: Partial<Projet>) => void; totals: ReturnType<typeof calcTotaux> }) {
+  const articles: Article[] = getArticles();
+  const [f, setF] = useState<Omit<AchatMateriel, "id">>({
+    date: new Date().toISOString().slice(0, 10),
+    ref: "", designation: "", qte: 0, prixUnit: 0, fournisseur: "",
+  });
+
+  const onRef = (ref: string) => {
+    const a = articles.find((x) => x.ref.toLowerCase() === ref.toLowerCase());
+    if (a) setF({ ...f, ref: a.ref, designation: a.designation, prixUnit: a.prix });
+    else setF({ ...f, ref });
+  };
+
+  const add = () => {
+    if (!f.designation || f.qte <= 0) return alert("Désignation et quantité requises");
+    update({ achats: [{ id: crypto.randomUUID(), ...f }, ...projet.achats] });
+    setF({ ...f, ref: "", designation: "", qte: 0, prixUnit: 0, fournisseur: "" });
+  };
+  const del = (id: string) => update({ achats: projet.achats.filter((a) => a.id !== id) });
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-sm bg-muted/30 p-3 rounded">
+        <div>Budget matériels (devis) : <b>{formatFCFA(totals.budgetMateriels)}</b></div>
+        <div>Déjà acheté : <b>{formatFCFA(totals.achats)}</b></div>
+        <div>{totals.resteMateriels >= 0 ? "Restant" : "Dépassement"} : <b className={totals.resteMateriels >= 0 ? "text-emerald-700" : "text-amber-600"}>{formatFCFA(totals.resteMateriels)}</b></div>
+      </div>
+
+      <div className="flex flex-wrap gap-2 no-print">
+        <span className="text-xs text-muted-foreground self-center mr-1">Télécharger :</span>
+        <button onClick={() => imprimerMaterielsAchetes(projet, "DEVIS")} className="flex items-center gap-1 text-xs px-2 py-1.5 border border-emerald-300 text-emerald-700 rounded hover:bg-emerald-50">
+          <Printer size={14}/> Devis — Achetés
+        </button>
+        <button onClick={() => imprimerMaterielsAchetes(projet, "FACTURE")} className="flex items-center gap-1 text-xs px-2 py-1.5 border border-emerald-300 text-emerald-700 rounded hover:bg-emerald-50">
+          <Printer size={14}/> Facture — Achetés
+        </button>
+        <button onClick={() => imprimerMaterielsRestants(projet, "DEVIS")} className="flex items-center gap-1 text-xs px-2 py-1.5 border border-emerald-300 text-emerald-700 rounded hover:bg-emerald-50">
+          <Printer size={14}/> Devis — Restants
+        </button>
+        <button onClick={() => imprimerMaterielsRestants(projet, "FACTURE")} className="flex items-center gap-1 text-xs px-2 py-1.5 border border-emerald-300 text-emerald-700 rounded hover:bg-emerald-50">
+          <Printer size={14}/> Facture — Restants
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+        <input type="date" className="border rounded px-2 py-1 bg-background" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
+        <input list="art-list-achat" placeholder="Réf" className="border rounded px-2 py-1 bg-background" value={f.ref} onChange={(e) => onRef(e.target.value)} />
+        <input placeholder="Désignation" className="border rounded px-2 py-1 bg-background col-span-2" value={f.designation} onChange={(e) => setF({ ...f, designation: e.target.value })} />
+        <input type="number" placeholder="Qté" className="border rounded px-2 py-1 bg-background" value={f.qte || ""} onChange={(e) => setF({ ...f, qte: Number(e.target.value) })} />
+        <input type="number" placeholder="P.U." className="border rounded px-2 py-1 bg-background" value={f.prixUnit || ""} onChange={(e) => setF({ ...f, prixUnit: Number(e.target.value) })} />
+        <input placeholder="Fournisseur" className="border rounded px-2 py-1 bg-background col-span-5" value={f.fournisseur} onChange={(e) => setF({ ...f, fournisseur: e.target.value })} />
+        <button onClick={add} className="bg-primary text-primary-foreground rounded px-3 py-1 font-semibold flex items-center justify-center gap-1"><Plus size={14}/> Ajouter</button>
+      </div>
+      <datalist id="art-list-achat">
+        {articles.map((a) => <option key={a.ref} value={a.ref}>{a.designation}</option>)}
+      </datalist>
+
+      <table className="w-full text-sm">
+        <thead className="bg-muted/40"><tr><th className="text-left p-2">Date</th><th className="text-left p-2">Réf</th><th className="text-left p-2">Désignation</th><th className="text-right p-2">Qté</th><th className="text-right p-2">P.U.</th><th className="text-right p-2">Total</th><th className="text-left p-2">Fournisseur</th><th></th></tr></thead>
+        <tbody>
+          {projet.achats.map((a) => (
+            <tr key={a.id} className="border-b">
+              <td className="p-2">{a.date}</td><td className="p-2">{a.ref}</td><td className="p-2">{a.designation}</td>
+              <td className="p-2 text-right">{a.qte}</td><td className="p-2 text-right">{formatFCFA(a.prixUnit)}</td>
+              <td className="p-2 text-right font-semibold">{formatFCFA(a.qte * a.prixUnit)}</td>
+              <td className="p-2 text-xs">{a.fournisseur}</td>
+              <td className="p-2 text-right"><button onClick={() => del(a.id)} className="text-emerald-600"><Trash2 size={14}/></button></td>
+            </tr>
+          ))}
+          {projet.achats.length === 0 && <tr><td colSpan={8} className="text-center p-4 text-muted-foreground">Aucun achat enregistré</td></tr>}
+        </tbody>
+        <tfoot><tr className="bg-muted/30"><td colSpan={5} className="p-2 font-bold">Total achats</td><td className="p-2 text-right font-bold">{formatFCFA(totals.achats)}</td><td colSpan={2}></td></tr></tfoot>
+      </table>
+    </div>
+  );
+}
+
+/* ============ DEPENSES ============ */
+function DepensesTab({ projet, update }: { projet: Projet; update: (p: Partial<Projet>) => void }) {
+  const [f, setF] = useState({ date: new Date().toISOString().slice(0, 10), libelle: "", categorie: "Transport", montant: 0 });
+  const add = () => {
+    if (!f.libelle || f.montant <= 0) return alert("Libellé et montant requis");
+    update({ depenses: [{ id: crypto.randomUUID(), ...f }, ...projet.depenses] });
+    setF({ ...f, libelle: "", montant: 0 });
+  };
+  const del = (id: string) => update({ depenses: projet.depenses.filter((d) => d.id !== id) });
+  return (
+    <div>
+      <div className="mb-3 text-xs text-muted-foreground bg-emerald-50/60 border border-emerald-100 rounded p-2">
+        Les dépenses (transport, repas, location, etc.) sont déduites du budget <b>main d'œuvre</b>.
+        Les <b>matériels</b> du exploitation se saisissent dans l'onglet "Matériels achetés".
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 mb-3">
+        <input type="date" className="border rounded px-2 py-1 bg-background" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
+        <input placeholder="Libellé" className="border rounded px-2 py-1 bg-background" value={f.libelle} onChange={(e) => setF({ ...f, libelle: e.target.value })} />
+        <select className="border rounded px-2 py-1 bg-background" value={f.categorie} onChange={(e) => setF({ ...f, categorie: e.target.value })}>
+          {["Transport", "Repas", "Location", "Carburant", "Outillage", "Autre"].map((c) => <option key={c}>{c}</option>)}
+        </select>
+        <input type="number" placeholder="Montant FCFA" className="border rounded px-2 py-1 bg-background" value={f.montant || ""} onChange={(e) => setF({ ...f, montant: Number(e.target.value) })} />
+        <button onClick={add} className="bg-primary text-primary-foreground rounded px-3 py-1 font-semibold flex items-center justify-center gap-1"><Plus size={14}/> Ajouter</button>
+      </div>
+      <table className="w-full text-sm">
+        <thead className="bg-muted/40"><tr><th className="text-left p-2">Date</th><th className="text-left p-2">Libellé</th><th className="text-left p-2">Catégorie</th><th className="text-right p-2">Montant</th><th></th></tr></thead>
+        <tbody>
+          {projet.depenses.map((d) => (
+            <tr key={d.id} className="border-b"><td className="p-2">{d.date}</td><td className="p-2">{d.libelle}</td><td className="p-2"><span className="text-xs bg-muted px-2 py-0.5 rounded">{d.categorie}</span></td><td className="p-2 text-right font-semibold">{formatFCFA(d.montant)}</td><td className="p-2 text-right"><button onClick={() => del(d.id)} className="text-emerald-600"><Trash2 size={14}/></button></td></tr>
+          ))}
+          {projet.depenses.length === 0 && <tr><td colSpan={5} className="text-center p-4 text-muted-foreground">Aucune dépense</td></tr>}
+        </tbody>
+        <tfoot><tr className="bg-muted/30"><td colSpan={3} className="p-2 font-bold">Total</td><td className="p-2 text-right font-bold">{formatFCFA(projet.depenses.reduce((s,d)=>s+d.montant,0))}</td><td></td></tr></tfoot>
+      </table>
+    </div>
+  );
+}
+
+/* ============ DEVIS / FACTURE ============ */
+const EMPTY_LIGNE: LigneFacture = { ref: "", qte: 0, designation: "", prix: 0, remise: 0 };
+
+function emptyDevis(p: Projet): ProjetDevis {
+  return {
+    type: "DEVIS",
+    numero: p.numero,
+    date: p.dateDebut || new Date().toISOString().slice(0, 10),
+    objet: p.nom,
+    lignes: Array.from({ length: 6 }, () => ({ ...EMPTY_LIGNE })),
+    mainOeuvre: p.mainOeuvreEstimee || 0,
+  };
+}
+
+function DevisTab({ projet, update }: { projet: Projet; update: (p: Partial<Projet>) => void }) {
+  const params = getParams();
+  const articles: Article[] = getArticles();
+  const devis: ProjetDevis = projet.devis ?? emptyDevis(projet);
+
+  const totals = useMemo(() => {
+    const ht = devis.lignes.reduce((s, l) => s + (l.prix || 0) * (l.qte || 0) * (1 - (l.remise || 0)), 0);
+    const ttc = ht + (devis.mainOeuvre || 0);
+    return { ht, ttc };
+  }, [devis.lignes, devis.mainOeuvre]);
+
+  const hasRemise = useMemo(() => devis.lignes.some((l) => (l.remise || 0) > 0), [devis.lignes]);
+
+  const persist = (next: ProjetDevis) => {
+    const ht = next.lignes.reduce((s, l) => s + (l.prix || 0) * (l.qte || 0) * (1 - (l.remise || 0)), 0);
+    const ttc = ht + (next.mainOeuvre || 0);
+    update({ devis: next, devisMontant: ttc, mainOeuvreEstimee: next.mainOeuvre });
+  };
+
+  const setDevis = (patch: Partial<ProjetDevis>) => persist({ ...devis, ...patch });
+  const setLigne = (i: number, patch: Partial<LigneFacture>) => {
+    const lignes = [...devis.lignes];
+    lignes[i] = { ...lignes[i], ...patch };
+    persist({ ...devis, lignes });
+  };
+  const onRef = (i: number, ref: string) => {
+    const a = articles.find((x) => x.ref.toLowerCase() === ref.toLowerCase());
+    if (a) setLigne(i, { ref: a.ref, designation: a.designation, prix: a.prix });
+    else setLigne(i, { ref });
+  };
+  const addLigne = () => persist({ ...devis, lignes: [...devis.lignes, { ...EMPTY_LIGNE }] });
+  const removeLigne = (i: number) =>
+    persist({ ...devis, lignes: devis.lignes.filter((_, idx) => idx !== i) });
+
+  const enregistrerDansHistorique = () => {
+    if (!projet.client) return alert("Renseignez d'abord le client du projet.");
+    const lignes = devis.lignes.filter((l) => l.designation && l.qte > 0);
+    if (lignes.length === 0) return alert("Ajoutez au moins une ligne.");
+    const id = devis.factureId ?? crypto.randomUUID();
+    const numero = devis.factureId ? devis.numero : nextNumero();
+    const f: Facture = {
+      id, numero, type: devis.type, date: devis.date,
+      client: { nom: projet.client, adresse: projet.adresse, tel: "", bp: "" },
+      objet: devis.objet || projet.nom,
+      lignes, mainOeuvre: devis.mainOeuvre || 0,
+      totalHT: totals.ht, totalTTC: totals.ttc,
+    };
+    saveFacture(f);
+    persist({ ...devis, factureId: id, numero });
+    alert(`${devis.type} N°${numero} enregistré(e) dans l'historique.`);
+  };
+
+  return (
+    <div>
+      <div className="no-print flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div className="flex items-center gap-2">
+          <FileText size={18} className="text-primary" />
+          <select className="border rounded px-2 py-1 bg-background text-sm" value={devis.type} onChange={(e) => setDevis({ type: e.target.value as "DEVIS" | "FACTURE" })}>
+            <option value="DEVIS">DEVIS</option>
+            <option value="FACTURE">FACTURE</option>
+          </select>
+          <input type="date" className="border rounded px-2 py-1 bg-background text-sm" value={devis.date} onChange={(e) => setDevis({ date: e.target.value })} />
+        </div>
+        <div className="flex gap-2">
+          <button onClick={() => imprimerDevisProjet(projet)} className="flex items-center gap-2 px-3 py-1.5 border rounded text-sm hover:bg-accent">
+            <Printer size={14} /> Imprimer
+          </button>
+          <button onClick={enregistrerDansHistorique} className="flex items-center gap-2 px-3 py-1.5 bg-primary text-primary-foreground rounded text-sm font-semibold hover:opacity-90">
+            <Save size={14} /> Enregistrer dans l'historique
+          </button>
+        </div>
+      </div>
+
+      <div className="print-area bg-card border rounded-lg p-6">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 border-b-4 border-emerald-600 pb-3 mb-4">
+          <div className="flex items-center gap-3">
+            <Logo className="w-16 h-16 object-contain" />
+            <div>
+              <h2 className="text-lg font-bold text-primary">{params.entreprise}</h2>
+              <p className="text-xs font-medium">{params.metier}</p>
+              <p className="text-xs">{params.adresse}</p>
+              <p className="text-xs">Tél : {params.telephone}</p>
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="text-3xl font-bold text-primary">{devis.type}</div>
+            <div className="text-xs mt-1">N°{" "}
+              <input type="number" className="border-b bg-transparent text-xs font-bold w-20 no-print text-right"
+                value={devis.numero} onChange={(e) => setDevis({ numero: Number(e.target.value) })} />
+              <b className="hidden print:inline">{devis.numero}</b>
+            </div>
+            <div className="text-xs">{new Date(devis.date).toLocaleDateString("fr-FR")}</div>
+          </div>
+        </div>
+
+        <div className="mb-3">
+          <label className="text-xs text-muted-foreground">Objet</label>
+          <input className="w-full border-b bg-transparent py-1 font-medium" value={devis.objet} onChange={(e) => setDevis({ objet: e.target.value })} placeholder="Objet du devis" />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4 bg-muted/40 p-3 rounded text-sm">
+          <div>
+            <div className="text-xs text-muted-foreground">Client</div>
+            <div className="font-semibold">{projet.client || "—"}</div>
+          </div>
+          <div>
+            <div className="text-xs text-muted-foreground">Exploitation</div>
+            <div>{projet.adresse || "—"}</div>
+          </div>
+        </div>
+
+        <table className="w-full text-sm border-collapse">
+          <thead>
+            <tr className="bg-primary text-primary-foreground">
+              <th className="px-2 py-2 text-left w-20">Réf</th>
+              <th className="px-2 py-2 text-right w-16">Qté</th>
+              <th className="px-2 py-2 text-left">Désignation</th>
+              <th className="px-2 py-2 text-right w-24">Prix unit.</th>
+              <th className={`px-2 py-2 text-right w-16 ${!hasRemise ? "hidden print:hidden" : ""}`}>Rem.</th>
+              <th className="px-2 py-2 text-right w-28">Net</th>
+              <th className="no-print w-8"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {devis.lignes.map((l, i) => {
+              const net = (l.prix || 0) * (l.qte || 0) * (1 - (l.remise || 0));
+              return (
+                <tr key={i} className="border-b">
+                  <td className="px-1 py-1"><input list="articles-list-projet" className="w-full bg-transparent px-1 py-1" value={l.ref} onChange={(e) => onRef(i, e.target.value)} /></td>
+                  <td className="px-1 py-1"><input type="number" className="w-full bg-transparent px-1 py-1 text-right" value={l.qte || ""} onChange={(e) => setLigne(i, { qte: Number(e.target.value) })} /></td>
+                  <td className="px-1 py-1"><input className="w-full bg-transparent px-1 py-1" value={l.designation} onChange={(e) => setLigne(i, { designation: e.target.value })} /></td>
+                  <td className="px-1 py-1"><input type="number" className="w-full bg-transparent px-1 py-1 text-right" value={l.prix || ""} onChange={(e) => setLigne(i, { prix: Number(e.target.value) })} /></td>
+                  <td className={`px-1 py-1 ${!hasRemise ? "hidden print:hidden" : ""}`}><input type="number" step="0.01" className="w-full bg-transparent px-1 py-1 text-right" value={l.remise || ""} onChange={(e) => setLigne(i, { remise: Number(e.target.value) })} /></td>
+                  <td className="px-2 py-1 text-right font-medium">{formatFCFA(net)}</td>
+                  <td className="no-print text-center"><button onClick={() => removeLigne(i)} className="text-emerald-600"><Trash2 size={14} /></button></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <datalist id="articles-list-projet">
+          {articles.map((a) => <option key={a.ref} value={a.ref}>{a.designation}</option>)}
+        </datalist>
+
+        <button onClick={addLigne} className="no-print mt-3 flex items-center gap-2 text-sm text-primary hover:underline">
+          <Plus size={14} /> Ajouter une ligne
+        </button>
+
+        <div className="mt-5 flex justify-end">
+          <div className="w-80 space-y-2">
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-3 py-2 border-t">
+              <span className="font-medium">Total Matériels HT</span>
+              <span className="font-semibold">{formatFCFA(totals.ht)}</span>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-3 py-2 border-t items-center">
+              <span className="font-medium">Main d'œuvre agricole</span>
+              <input type="number" className="w-32 border-b bg-transparent text-right py-1" value={devis.mainOeuvre || ""} onChange={(e) => setDevis({ mainOeuvre: Number(e.target.value) })} />
+            </div>
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-3 py-3 bg-primary text-primary-foreground px-3 rounded">
+              <span className="font-bold">TOTAL TTC</span>
+              <span className="font-bold text-lg">{formatFCFA(totals.ttc)}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ============ TÂCHES / AVANCEMENT ============ */
+function TachesTab({ projet, update }: { projet: Projet; update: (p: Partial<Projet>) => void }) {
+  const taches = projet.taches ?? [];
+  const [libelle, setLibelle] = useState("");
+  const [echeance, setEcheance] = useState("");
+
+  const faites = taches.filter((t) => t.fait).length;
+  const pct = taches.length ? Math.round((faites / taches.length) * 100) : 0;
+
+  const add = () => {
+    const lib = libelle.trim();
+    if (!lib) return;
+    const nt: TacheProjet = { id: crypto.randomUUID(), libelle: lib, fait: false, echeance: echeance || undefined };
+    update({ taches: [...taches, nt] });
+    setLibelle("");
+    setEcheance("");
+  };
+  const toggle = (id: string) =>
+    update({ taches: taches.map((t) => (t.id === id ? { ...t, fait: !t.fait } : t)) });
+  const editLib = (id: string, v: string) =>
+    update({ taches: taches.map((t) => (t.id === id ? { ...t, libelle: v } : t)) });
+  const editEch = (id: string, v: string) =>
+    update({ taches: taches.map((t) => (t.id === id ? { ...t, echeance: v || undefined } : t)) });
+  const del = (id: string) => update({ taches: taches.filter((t) => t.id !== id) });
+  const clearDone = () => {
+    if (!faites) return;
+    if (!confirm(`Supprimer les ${faites} tâche(s) terminée(s) ?`)) return;
+    update({ taches: taches.filter((t) => !t.fait) });
+  };
+
+  const today = new Date().toISOString().slice(0, 10);
+
+  return (
+    <div className="space-y-4">
+      <div className="border rounded-md p-4 bg-emerald-50/40">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-2">
+          <div className="font-semibold text-sm text-emerald-800">Avancement du exploitation</div>
+          <div className="text-sm font-bold text-emerald-800">{faites}/{taches.length} · {pct}%</div>
+        </div>
+        <div className="h-3 bg-white rounded-full overflow-hidden border border-emerald-200">
+          <div className="h-full bg-emerald-600 transition-all" style={{ width: `${pct}%` }} />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-12 gap-2">
+        <input
+          className="col-span-7 border rounded px-2 py-1 bg-background"
+          placeholder="Nouvelle tâche (ex. Fondations, Élévation murs, Toiture…)"
+          value={libelle}
+          onChange={(e) => setLibelle(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && add()}
+        />
+        <input
+          type="date"
+          className="col-span-3 border rounded px-2 py-1 bg-background"
+          value={echeance}
+          onChange={(e) => setEcheance(e.target.value)}
+        />
+        <button onClick={add} className="col-span-2 bg-primary text-primary-foreground rounded px-3 py-1 font-semibold flex items-center justify-center gap-1">
+          <Plus size={14} /> Ajouter
+        </button>
+      </div>
+
+      <div className="border rounded-md divide-y">
+        {taches.length === 0 && (
+          <div className="p-6 text-center text-sm text-muted-foreground">
+            Aucune tâche. Ajoutez les étapes du exploitation pour suivre l'avancement.
+          </div>
+        )}
+        {taches.map((t) => {
+          const retard = !t.fait && t.echeance && t.echeance < today;
+          return (
+            <div key={t.id} className="flex items-center gap-2 p-2">
+              <button onClick={() => toggle(t.id)} className={t.fait ? "text-emerald-600" : "text-muted-foreground"}>
+                {t.fait ? <CheckSquare size={18} /> : <Square size={18} />}
+              </button>
+              <input
+                className={`flex-1 bg-transparent px-1 py-0.5 ${t.fait ? "line-through text-muted-foreground" : ""}`}
+                value={t.libelle}
+                onChange={(e) => editLib(t.id, e.target.value)}
+              />
+              <input
+                type="date"
+                className={`border rounded px-2 py-0.5 bg-background text-xs ${retard ? "border-red-400 text-red-600" : ""}`}
+                value={t.echeance ?? ""}
+                onChange={(e) => editEch(t.id, e.target.value)}
+              />
+              {retard && <span className="text-[10px] text-red-600 font-semibold">EN RETARD</span>}
+              <button onClick={() => del(t.id)} className="text-emerald-600 p-1"><Trash2 size={14} /></button>
+            </div>
+          );
+        })}
+      </div>
+
+      {faites > 0 && (
+        <div className="flex justify-end">
+          <button onClick={clearDone} className="text-xs text-muted-foreground hover:text-emerald-600">
+            Effacer les tâches terminées ({faites})
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+

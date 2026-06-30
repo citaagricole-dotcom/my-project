@@ -1,0 +1,97 @@
+## Migration complète vers Firebase Firestore
+
+Migrer toute l'app du `localStorage` vers Firestore avec authentification obligatoire et isolation par utilisateur.
+
+### 1. Architecture des données Firestore
+
+Structure par utilisateur (isolation native via `uid`) :
+
+```
+users/{uid}/articles/{id}
+users/{uid}/clients/{id}
+users/{uid}/factures/{id}
+users/{uid}/commandes/{id}
+users/{uid}/livraisons/{id}
+users/{uid}/mouvements/{id}
+users/{uid}/ventes/{id}
+users/{uid}/projets/{id}
+users/{uid}/fermes/{id}
+users/{uid}/params/main         (doc unique)
+users/{uid}/counters/main       (compteurs numero: facture, commande, vente, livraison, projet, ferme)
+```
+
+Avantage : règles de sécurité ultra-simples (`request.auth.uid == userId`), pas de champ `ownerId` à ajouter partout.
+
+### 2. Garde d'authentification globale
+
+- `src/components/AuthGate.tsx` : enveloppe `AppShell`, écoute `onAuthStateChanged`.
+  - Si pas connecté → affiche le formulaire Email/Mot de passe (réutilisé de `/firebase`).
+  - Si connecté → rend les enfants + bouton « Déconnexion » dans le header.
+- Monté dans `src/routes/__root.tsx` (ou `AppShell`) pour protéger toutes les routes sauf `/login` (qu'on retire) et `/firebase` (qu'on retire aussi).
+- Suppression de l'ancien système `getSession/login` à base de localStorage.
+
+### 3. Nouveau module de données : `src/lib/db.ts`
+
+Remplace `src/lib/store.ts` côté runtime. Pour chaque collection, expose :
+
+- `useCollection<T>(name)` → hook React qui s'abonne en temps réel (`onSnapshot`) à `users/{uid}/{name}` et retourne `{ data, loading }`.
+- `useDoc<T>(name, id)` → idem pour un document.
+- `saveDoc(name, id, data)` → `setDoc` avec merge.
+- `addDocTo(name, data)` → `addDoc`.
+- `deleteDocFrom(name, id)` → `deleteDoc`.
+- `nextNumero(kind)` → transaction sur `users/{uid}/counters/main` qui incrémente atomiquement.
+- Helpers métier : `enregistrerVente`, `appliquerMouvement`, `appliquerStockCommande`, `appliquerStockLivraison`, `saveFerme`, etc., réécrits en transactions Firestore (lecture article + écriture qte + ajout mouvement en une seule transaction pour éviter les races).
+
+Types (`Article`, `Client`, `Facture`, …) restent exportés depuis `store.ts` (on garde le fichier comme module de types + `formatFCFA`), mais toutes les fonctions `get*/set*/save*/delete*` sont supprimées ou redirigées.
+
+### 4. Migration des routes
+
+Pour chaque route (`magasin`, `clients`, `devis`, `commandes`, `livraisons`, `ventes`, `projets`, `fermes`, `historique`, `parametres`, `index`) :
+
+- Remplacer `const [items, setItems] = useState(getX())` + `useEffect(() => setX(items))` par `const { data: items } = useCollection<X>("x")`.
+- Remplacer les appels `saveX(item)` / `deleteX(id)` par `saveDoc("x", item.id, item)` / `deleteDocFrom("x", id)`.
+- Remplacer `nextNumero()` par `await nextNumero("facture")`.
+- Les écrans deviennent async pour les actions de création (attendre le numéro).
+- Seed initial (`SEED_ARTICLES`, `SEED_CLIENTS`, `SEED_USERS`) : à la première connexion d'un utilisateur, si sa collection `articles` est vide, écrire les seeds (one-shot, marqueur dans `params/main.seeded = true`). `SEED_USERS` est supprimé (Firebase Auth gère les comptes).
+
+### 5. Sécurité Firestore (à coller dans la console Firebase)
+
+```
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid}/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+    // collection "notes" de démo conservée si tu veux, sinon retirée
+  }
+}
+```
+
+Je rappellerai ces règles dans le chat après l'implémentation — c'est une action manuelle obligatoire.
+
+### 6. Nettoyage
+
+- Supprimer `src/routes/login.tsx` (remplacé par AuthGate).
+- Supprimer `src/routes/firebase.tsx` (la démo notes n'est plus utile — ou la garder en page cachée ? je la supprime par défaut).
+- Retirer du `routeTree.gen.ts` (auto-régénéré).
+- Garder `src/lib/seed.ts` (utilisé pour le seed initial Firestore).
+- Garder `formatFCFA` et tous les `type` dans `store.ts`.
+
+### 7. Points d'attention
+
+- **Réactivité temps réel** : grâce à `onSnapshot`, toute modification (sur un autre appareil/onglet) se reflète instantanément. Plus besoin de recharger.
+- **Performances** : les listes de mouvements/ventes peuvent grossir → ajouter `limit(500)` + tri `orderBy("date","desc")` sur l'historique.
+- **Coût** : chaque utilisateur paie ses propres lectures côté quota Firestore (plan Spark gratuit suffit largement pour un usage normal).
+- **Hors-ligne** : Firestore active le cache offline automatiquement (lecture/écriture en différé puis sync).
+- **Migration des données existantes en localStorage** : non automatique (les comptes utilisateurs n'existaient pas avant). Si tu veux, j'ajouterai un bouton « Importer mes anciennes données locales » dans Paramètres — dis-le-moi.
+
+### Ordre d'implémentation
+
+1. Créer `src/lib/db.ts` + hooks + transactions.
+2. Créer `src/components/AuthGate.tsx`, le brancher dans `__root.tsx`.
+3. Migrer les routes une par une (magasin, clients, ventes, commandes, livraisons, devis, projets, fermes, historique, parametres, index).
+4. Supprimer `login.tsx`, `firebase.tsx`, anciennes fonctions de `store.ts`.
+5. Te donner les règles de sécurité à coller dans Firebase Console.
+
+Confirme et je lance la migration (c'est un gros chantier, ~15 fichiers touchés).

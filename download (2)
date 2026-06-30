@@ -1,0 +1,385 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { AppShell } from "@/components/AppShell";
+import { useEffect, useState } from "react";
+import {
+  Article,
+  Client,
+  LigneCommande,
+  Livraison,
+  StatutLivraison,
+  appliquerStockLivraison,
+  deleteLivraison,
+  getArticles,
+  getClients,
+  getLivraisons,
+  getSession,
+  nextLivraisonNum,
+  saveLivraison,
+  useStoreSync,
+} from "@/lib/store";
+import { Logo } from "@/components/Logo";
+import { Plus, Trash2, Save, Truck, X, Printer, PackageCheck } from "lucide-react";
+
+export const Route = createFileRoute("/livraisons")({
+  head: () => ({ meta: [{ title: "Livraisons - CITA" }] }),
+  component: LivraisonsPage,
+});
+
+const STATUTS: { v: StatutLivraison; label: string; cls: string }[] = [
+  { v: "PREPARATION", label: "Préparation", cls: "bg-emerald-50 text-emerald-700" },
+  { v: "EN_COURS", label: "En cours", cls: "bg-emerald-100 text-emerald-800" },
+  { v: "LIVREE", label: "Livrée", cls: "bg-emerald-100 text-emerald-900" },
+  { v: "RETOUR", label: "Retour", cls: "bg-emerald-200 text-emerald-950" },
+];
+
+function LivraisonsPage() {
+  const [list, setList] = useState<Livraison[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
+  const [articles, setArticles] = useState<Article[]>([]);
+  const [edit, setEdit] = useState<Livraison | null>(null);
+
+  const refresh = () => {
+    setList(getLivraisons().sort((a, b) => b.numero - a.numero));
+    setClients(getClients());
+    setArticles(getArticles());
+  };
+  useStoreSync(refresh);
+
+  const newLiv = () =>
+    setEdit({
+      id: crypto.randomUUID(),
+      numero: nextLivraisonNum(),
+      date: new Date().toISOString().slice(0, 10),
+      commandeId: null,
+      client: { nom: "", adresse: "", tel: "", bp: "" },
+      adresseLivraison: "",
+      transporteur: "",
+      lignes: [{ ref: "", designation: "", qte: 0, prix: 0 }],
+      statut: "PREPARATION",
+      notes: "",
+      stockApplique: false,
+    });
+
+  const appliquer = (l: Livraison) => {
+    const sess = getSession();
+    if (!sess) return alert("Session expirée");
+    if (!confirm(`Appliquer la sortie de stock pour la livraison N°${l.numero} ?`)) return;
+    try {
+      appliquerStockLivraison(l, sess.username);
+      refresh();
+      alert("Stock mis à jour.");
+    } catch (e: any) {
+      alert(e.message);
+    }
+  };
+
+  return (
+    <AppShell>
+      <div className="p-4 sm:p-6 max-w-6xl mx-auto">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold flex items-center gap-2">
+              <Truck /> Livraisons
+            </h1>
+            <p className="text-sm text-muted-foreground">{list.length} bon(s) de livraison</p>
+          </div>
+          <button
+            onClick={newLiv}
+            className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-md font-semibold hover:opacity-90 self-start sm:self-auto"
+          >
+            <Plus size={16} /> Nouvelle livraison
+          </button>
+        </div>
+
+        <div className="bg-card border rounded-lg overflow-x-auto shadow-sm">
+          <table className="w-full text-sm min-w-[820px]">
+            <thead className="bg-muted">
+              <tr>
+                <th className="px-3 py-2 text-left">N°</th>
+                <th className="px-3 py-2 text-left">Date</th>
+                <th className="px-3 py-2 text-left">Client</th>
+                <th className="px-3 py-2 text-left">Adresse</th>
+                <th className="px-3 py-2 text-left">Transporteur</th>
+                <th className="px-3 py-2 text-left">Statut</th>
+                <th className="px-3 py-2 text-left">Stock</th>
+                <th className="px-3 py-2"></th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((l) => {
+                const st = STATUTS.find((s) => s.v === l.statut)!;
+                return (
+                  <tr key={l.id} className="border-t hover:bg-muted/40">
+                    <td className="px-3 py-2 font-mono">{l.numero}</td>
+                    <td className="px-3 py-2">{new Date(l.date).toLocaleDateString("fr-FR")}</td>
+                    <td className="px-3 py-2">{l.client.nom}</td>
+                    <td className="px-3 py-2 max-w-xs truncate">{l.adresseLivraison}</td>
+                    <td className="px-3 py-2">{l.transporteur}</td>
+                    <td className="px-3 py-2">
+                      <span className={`px-2 py-0.5 rounded text-xs font-medium ${st.cls}`}>{st.label}</span>
+                    </td>
+                    <td className="px-3 py-2">
+                      {l.stockApplique ? (
+                        <span className="text-xs text-emerald-700 font-medium">✓ Sortie appliquée</span>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-right space-x-2 whitespace-nowrap">
+                      <button onClick={() => setEdit(l)} className="text-primary hover:underline">
+                        Ouvrir
+                      </button>
+                      {!l.stockApplique && (
+                        <button
+                          onClick={() => appliquer(l)}
+                          className="inline-flex items-center gap-1 text-emerald-700 hover:underline"
+                        >
+                          <PackageCheck size={14} /> Appliquer
+                        </button>
+                      )}
+                      <button
+                        onClick={() => {
+                          if (confirm(`Supprimer livraison N°${l.numero} ?`)) {
+                            deleteLivraison(l.id);
+                            refresh();
+                          }
+                        }}
+                        className="text-destructive hover:underline"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {list.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="text-center py-10 text-muted-foreground">
+                    Aucune livraison.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {edit && (
+          <LivraisonEditor
+            value={edit}
+            clients={clients}
+            articles={articles}
+            onClose={() => setEdit(null)}
+            onSaved={() => {
+              setEdit(null);
+              refresh();
+            }}
+          />
+        )}
+      </div>
+    </AppShell>
+  );
+}
+
+function LivraisonEditor({
+  value,
+  clients,
+  articles,
+  onClose,
+  onSaved,
+}: {
+  value: Livraison;
+  clients: Client[];
+  articles: Article[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [l, setL] = useState<Livraison>(value);
+
+  const setLigne = (i: number, p: Partial<LigneCommande>) =>
+    setL((x) => ({ ...x, lignes: x.lignes.map((ln, idx) => (idx === i ? { ...ln, ...p } : ln)) }));
+
+  const onRef = (i: number, ref: string) => {
+    const a = articles.find((x) => x.ref.toLowerCase() === ref.toLowerCase());
+    if (a) setLigne(i, { ref: a.ref, designation: a.designation, prix: a.prix });
+    else setLigne(i, { ref });
+  };
+
+  const onClient = (nom: string) => {
+    const f = clients.find((x) => x.nom === nom);
+    setL((x) => ({
+      ...x,
+      client: f || { ...x.client, nom },
+      adresseLivraison: x.adresseLivraison || (f?.adresse ?? ""),
+    }));
+  };
+
+  const save = () => {
+    if (!l.client.nom) return alert("Nom client requis");
+    const cleaned = { ...l, lignes: l.lignes.filter((x) => x.designation && x.qte > 0) };
+    if (cleaned.lignes.length === 0) return alert("Ajoutez au moins une ligne");
+    saveLivraison(cleaned);
+    onSaved();
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 no-print">
+      <div className="bg-card rounded-lg shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-auto">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 p-5 border-b sticky top-0 bg-card">
+          <h2 className="text-xl font-bold flex items-center gap-2">
+            <Logo className="w-8 h-8" /> Bon de livraison N° {l.numero}
+          </h2>
+          <div className="flex gap-2">
+            <button onClick={() => window.print()} className="p-2 hover:bg-muted rounded">
+              <Printer size={18} />
+            </button>
+            <button onClick={onClose} className="p-2 hover:bg-muted rounded">
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+        <div className="p-5 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+            <div>
+              <label className="text-xs text-muted-foreground">Date</label>
+              <input
+                type="date"
+                className="w-full border rounded px-2 py-1.5"
+                value={l.date}
+                onChange={(e) => setL((x) => ({ ...x, date: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className="text-xs text-muted-foreground">Client</label>
+              <input
+                list="liv-cli"
+                className="w-full border rounded px-2 py-1.5"
+                value={l.client.nom}
+                onChange={(e) => onClient(e.target.value)}
+              />
+              <datalist id="liv-cli">
+                {clients.map((x) => (
+                  <option key={x.nom} value={x.nom} />
+                ))}
+              </datalist>
+            </div>
+            <div>
+              <label className="text-xs text-muted-foreground">Statut</label>
+              <select
+                className="w-full border rounded px-2 py-1.5"
+                value={l.statut}
+                onChange={(e) => setL((x) => ({ ...x, statut: e.target.value as StatutLivraison }))}
+              >
+                {STATUTS.map((s) => (
+                  <option key={s.v} value={s.v}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="col-span-2">
+              <label className="text-xs text-muted-foreground">Adresse de livraison</label>
+              <input
+                className="w-full border rounded px-2 py-1.5"
+                value={l.adresseLivraison}
+                onChange={(e) => setL((x) => ({ ...x, adresseLivraison: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className="text-xs text-muted-foreground">Transporteur</label>
+              <input
+                className="w-full border rounded px-2 py-1.5"
+                value={l.transporteur}
+                onChange={(e) => setL((x) => ({ ...x, transporteur: e.target.value }))}
+              />
+            </div>
+          </div>
+
+          <table className="w-full text-sm border">
+            <thead className="bg-muted">
+              <tr>
+                <th className="px-2 py-1 text-left w-24">Réf</th>
+                <th className="px-2 py-1 text-left">Désignation</th>
+                <th className="px-2 py-1 text-right w-24">Qté</th>
+                <th className="w-10"></th>
+              </tr>
+            </thead>
+            <tbody>
+              {l.lignes.map((ln, i) => (
+                <tr key={i} className="border-t">
+                  <td className="px-1">
+                    <input
+                      list="liv-art"
+                      className="w-full bg-transparent px-1 py-1"
+                      value={ln.ref}
+                      onChange={(e) => onRef(i, e.target.value)}
+                    />
+                  </td>
+                  <td className="px-1">
+                    <input
+                      className="w-full bg-transparent px-1 py-1"
+                      value={ln.designation}
+                      onChange={(e) => setLigne(i, { designation: e.target.value })}
+                    />
+                  </td>
+                  <td className="px-1">
+                    <input
+                      type="number"
+                      className="w-full bg-transparent px-1 py-1 text-right"
+                      value={ln.qte || ""}
+                      onChange={(e) => setLigne(i, { qte: Number(e.target.value) })}
+                    />
+                  </td>
+                  <td className="text-center">
+                    <button
+                      onClick={() => setL((x) => ({ ...x, lignes: x.lignes.filter((_, idx) => idx !== i) }))}
+                      className="text-destructive"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <datalist id="liv-art">
+            {articles.map((a) => (
+              <option key={a.ref} value={a.ref}>
+                {a.designation}
+              </option>
+            ))}
+          </datalist>
+
+          <button
+            onClick={() =>
+              setL((x) => ({ ...x, lignes: [...x.lignes, { ref: "", designation: "", qte: 0, prix: 0 }] }))
+            }
+            className="text-sm text-primary hover:underline flex items-center gap-1"
+          >
+            <Plus size={14} /> Ajouter une ligne
+          </button>
+
+          <div>
+            <label className="text-xs text-muted-foreground">Notes</label>
+            <textarea
+              className="w-full border rounded px-2 py-1.5"
+              rows={2}
+              value={l.notes}
+              onChange={(e) => setL((x) => ({ ...x, notes: e.target.value }))}
+            />
+          </div>
+        </div>
+        <div className="p-5 border-t flex justify-end gap-2 sticky bottom-0 bg-card">
+          <button onClick={onClose} className="px-4 py-2 border rounded hover:bg-muted">
+            Annuler
+          </button>
+          <button
+            onClick={save}
+            className="px-4 py-2 bg-primary text-primary-foreground rounded font-semibold flex items-center gap-2"
+          >
+            <Save size={16} /> Enregistrer
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
